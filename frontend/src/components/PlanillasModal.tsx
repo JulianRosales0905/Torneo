@@ -62,34 +62,39 @@ export const PlanillasModal: React.FC<PlanillasModalProps> = ({
     const nextDay = days.find((d) => d !== 'none' && d >= today) || days[0];
     return nextDay ? `day:${nextDay}` : 'blank';
   });
-  // Por defecto los datos del partido quedan en blanco para escribirlos a mano
-  const [prefill, setPrefill] = useState(false);
+  // Por defecto pre-rellena los datos del partido (fecha, hora, cancha, equipos)
+  const [prefill, setPrefill] = useState(true);
   const [busy, setBusy] = useState(false);
 
   const pages = useMemo<PlanillaPage[]>(() => {
     if (teamId === 'none') return [{}];
     const selectedTeams = teams.filter((t) => teamId === 'all' || t.id === teamId);
-    if (kind === 'roster' || scope === 'blank') return selectedTeams.map((team) => ({ team }));
+    if (kind === 'roster') return selectedTeams.map((team) => ({ team }));
+    if (scope === 'blank') return [{}];
 
     const selected = usable.filter(
-      (m) => scope === 'all' || scope === `match:${m.id}` || scope === `day:${dayOf(m)}`
+      (m) =>
+        (scope === 'all' || scope === `match:${m.id}` || scope === `day:${dayOf(m)}`) &&
+        (teamId === 'all' || m.home_team_id === teamId || m.away_team_id === teamId)
     );
-    return selected.flatMap((match) => {
-      const home = teamsMap.get(match.home_team_id || '') || null;
-      const away = teamsMap.get(match.away_team_id || '') || null;
+
+    // En la Planilla de Juego van AMBOS equipos (Local y Visitante) en 1 sola hoja por partido
+    return selected.map((match, idx) => {
+      const homeTeam = teamsMap.get(match.home_team_id || '') || null;
+      const awayTeam = teamsMap.get(match.away_team_id || '') || null;
       const court = courts.find((c) => c.id === match.court_id) || null;
-      return [
-        { team: home, rival: away },
-        { team: away, rival: home },
-      ].flatMap(({ team, rival }) =>
-        team && (teamId === 'all' || team.id === teamId) ? [prefill ? { team, rival, match, court } : { team }] : []
-      );
+      return prefill
+        ? { homeTeam, awayTeam, match, court, matchNumber: idx + 1 }
+        : { homeTeam, awayTeam };
     });
   }, [kind, scope, prefill, teamId, teams, teamsMap, usable, courts]);
 
   const withoutRoster = new Set(
-    pages.flatMap(({ team }) =>
-      team && !players.some((pl) => pl.team_id === team.id) ? [team.id] : []
+    pages.flatMap(({ team, homeTeam, awayTeam }) =>
+      [team, homeTeam, awayTeam]
+        .filter((t): t is Team => Boolean(t))
+        .filter((t) => !players.some((pl) => pl.team_id === t.id))
+        .map((t) => t.id)
     )
   ).size;
 
@@ -220,11 +225,11 @@ export const PlanillasModal: React.FC<PlanillasModalProps> = ({
           <p className="text-xs text-slate-400">
             {pages.length === 0
               ? 'No hay partidos de ese equipo en la selección.'
-              : teamId === 'none'
-              ? '1 hoja A4 en blanco, para fotocopiar.'
-              : `${pages.length} ${pages.length === 1 ? 'hoja' : 'hojas'} A4, una por equipo${
-                  kind === 'match' && scope !== 'blank' ? ' en cada partido' : ''
-                }.`}
+              : teamId === 'none' || (kind === 'match' && scope === 'blank')
+              ? '1 hoja A4 en blanco, lista para imprimir o fotocopiar.'
+              : kind === 'match'
+              ? `${pages.length} ${pages.length === 1 ? 'hoja' : 'hojas'} A4 (Local y Visitante juntos por partido).`
+              : `${pages.length} ${pages.length === 1 ? 'hoja' : 'hojas'} A4, una por equipo.`}
             {withoutRoster > 0 &&
               ` ${withoutRoster} ${
                 withoutRoster === 1 ? 'equipo sale' : 'equipos salen'
