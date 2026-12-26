@@ -3,11 +3,11 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  ClipboardList,
   Clock,
   FileText,
   MapPin,
   Minus,
-  Play,
   Plus,
   Radio,
   RotateCcw,
@@ -120,10 +120,14 @@ export const LiveScoringView: React.FC<LiveScoringViewProps> = ({
 
   const [selectedDay, setSelectedDay] = useState<string>(defaultDay);
   const [mobileCourtFilter, setMobileCourtFilter] = useState<string>('all');
+  const [selectedMatchByCourt, setSelectedMatchByCourt] = useState<Record<string, string>>({});
   const [busyMatchId, setBusyMatchId] = useState<string | null>(null);
+  const [scoreDraft, setScoreDraft] = useState<Record<string, { home: string; away: string }>>({});
   const [notesDraft, setNotesDraft] = useState<Record<string, string>>({});
   const [penaltiesDraft, setPenaltiesDraft] = useState<Record<string, PenaltiesDraft>>({});
-  const [expandedEventsId, setExpandedEventsId] = useState<string | null>(null);
+  const [collapsedPlanillaByMatch, setCollapsedPlanillaByMatch] = useState<Record<string, boolean>>(
+    {}
+  );
   const [showFinishedByCourt, setShowFinishedByCourt] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
@@ -138,7 +142,6 @@ export const LiveScoringView: React.FC<LiveScoringViewProps> = ({
       .sort((a, b) => (a.scheduled_at || '9999').localeCompare(b.scheduled_at || '9999'));
   }, [matches, selectedDay]);
 
-  // Build court columns: active courts + any court referenced in dayMatches + 'unassigned' if needed
   const courtColumns = useMemo(() => {
     const orderedCourts: { id: string; name: string; surface?: string }[] = courts
       .filter((c) => c.is_active || dayMatches.some((m) => m.court_id === c.id))
@@ -157,12 +160,13 @@ export const LiveScoringView: React.FC<LiveScoringViewProps> = ({
       const upcoming = cMatches.filter((m) => m.status === 'scheduled' || m.status === 'postponed');
       const finished = cMatches.filter((m) => m.status === 'finished');
 
-      // Featured match at the top of the court column: active live match, or first upcoming match
-      const featured = live[0] || upcoming[0] || null;
-      const extraLive = live.slice(1);
-      const queue = featured
-        ? [...extraLive, ...upcoming.filter((m) => m.id !== featured.id)]
-        : [];
+      const pendingPool = [...live, ...upcoming];
+      const chosenId = selectedMatchByCourt[court.id];
+      const chosen = chosenId ? cMatches.find((m) => m.id === chosenId) : null;
+
+      // Featured match: user-selected match on this court (even if finished for editing), or first live/upcoming
+      const featured = chosen || pendingPool[0] || null;
+      const queue = pendingPool.filter((m) => m.id !== featured?.id);
 
       return {
         ...court,
@@ -173,10 +177,16 @@ export const LiveScoringView: React.FC<LiveScoringViewProps> = ({
         total: cMatches.length,
       };
     });
-  }, [courts, dayMatches]);
+  }, [courts, dayMatches, selectedMatchByCourt]);
 
-  const liveCount = useMemo(() => matches.filter((m) => m.status === 'in_progress').length, [matches]);
-  const finishedCount = useMemo(() => matches.filter((m) => m.status === 'finished').length, [matches]);
+  const liveCount = useMemo(
+    () => matches.filter((m) => m.status === 'in_progress').length,
+    [matches]
+  );
+  const finishedCount = useMemo(
+    () => matches.filter((m) => m.status === 'finished').length,
+    [matches]
+  );
 
   const patchMatch = async (
     m: Match,
@@ -189,25 +199,69 @@ export const LiveScoringView: React.FC<LiveScoringViewProps> = ({
   ) => {
     setBusyMatchId(m.id);
     try {
-      onMatchUpdated(await api.updateMatch(m.id, { ...patch, allow_conflicts: true }));
+      const updated = await api.updateMatch(m.id, { ...patch, allow_conflicts: true });
+      onMatchUpdated(updated);
+      return updated;
     } finally {
       setBusyMatchId(null);
     }
   };
 
-  const handleStartMatch = (m: Match) => {
-    patchMatch(m, {
-      status: 'in_progress',
-      home_score: m.home_score ?? 0,
-      away_score: m.away_score ?? 0,
+  const getEffectiveScores = (m: Match) => {
+    const draft = scoreDraft[m.id];
+    const home =
+      draft !== undefined
+        ? Math.max(0, Number.parseInt(draft.home, 10) || 0)
+        : (m.home_score ?? 0);
+    const away =
+      draft !== undefined
+        ? Math.max(0, Number.parseInt(draft.away, 10) || 0)
+        : (m.away_score ?? 0);
+    return { home, away };
+  };
+
+  const handleScoreInputChange = (m: Match, side: 'home' | 'away', raw: string) => {
+    const cleaned = raw.replace(/\D/g, '').slice(0, 2);
+    setScoreDraft((prev) => {
+      const current = prev[m.id] || {
+        home: String(m.home_score ?? 0),
+        away: String(m.away_score ?? 0),
+      };
+      return {
+        ...prev,
+        [m.id]: { ...current, [side]: cleaned },
+      };
+    });
+  };
+
+  const commitScoreDraft = async (m: Match) => {
+    const draft = scoreDraft[m.id];
+    if (!draft) return;
+    const nextHome = Math.max(0, Number.parseInt(draft.home, 10) || 0);
+    const nextAway = Math.max(0, Number.parseInt(draft.away, 10) || 0);
+    setScoreDraft((prev) => {
+      const copy = { ...prev };
+      delete copy[m.id];
+      return copy;
+    });
+    if (nextHome === (m.home_score ?? 0) && nextAway === (m.away_score ?? 0)) return;
+    await patchMatch(m, {
+      home_score: nextHome,
+      away_score: nextAway,
+      status: m.status === 'scheduled' ? 'in_progress' : m.status,
     });
   };
 
   const handleGoalDelta = (m: Match, side: 'home' | 'away', delta: number) => {
-    const currentHome = m.home_score ?? 0;
-    const currentAway = m.away_score ?? 0;
-    const nextHome = side === 'home' ? Math.max(0, currentHome + delta) : currentHome;
-    const nextAway = side === 'away' ? Math.max(0, currentAway + delta) : currentAway;
+    const { home, away } = getEffectiveScores(m);
+    const nextHome = side === 'home' ? Math.max(0, home + delta) : home;
+    const nextAway = side === 'away' ? Math.max(0, away + delta) : away;
+
+    setScoreDraft((prev) => {
+      const copy = { ...prev };
+      delete copy[m.id];
+      return copy;
+    });
 
     patchMatch(m, {
       home_score: nextHome,
@@ -216,14 +270,33 @@ export const LiveScoringView: React.FC<LiveScoringViewProps> = ({
     });
   };
 
+  const handleEnsureTeamScore = (m: Match, side: 'home' | 'away', minScore: number) => {
+    const { home, away } = getEffectiveScores(m);
+    if (side === 'home' && home < minScore) {
+      patchMatch(m, {
+        home_score: minScore,
+        away_score: away,
+        status: m.status === 'scheduled' ? 'in_progress' : m.status,
+      });
+    } else if (side === 'away' && away < minScore) {
+      patchMatch(m, {
+        home_score: home,
+        away_score: minScore,
+        status: m.status === 'scheduled' ? 'in_progress' : m.status,
+      });
+    }
+  };
+
   const penaltiesFor = (m: Match): PenaltiesDraft =>
     penaltiesDraft[m.id] || {
       home: m.home_penalties != null ? String(m.home_penalties) : '',
       away: m.away_penalties != null ? String(m.away_penalties) : '',
     };
 
-  const isTiedKnockout = (m: Match) =>
-    isKnockout(m) && (m.home_score ?? 0) === (m.away_score ?? 0);
+  const isTiedKnockout = (m: Match) => {
+    const { home, away } = getEffectiveScores(m);
+    return isKnockout(m) && home === away;
+  };
 
   const handleSaveNotes = async (m: Match) => {
     const draft = notesDraft[m.id];
@@ -231,13 +304,21 @@ export const LiveScoringView: React.FC<LiveScoringViewProps> = ({
     await patchMatch(m, { notes: draft });
   };
 
-  const handleFinishMatch = async (m: Match) => {
-    const tied = isTiedKnockout(m);
+  const handleFinishMatch = async (m: Match, courtId: string) => {
+    const { home, away } = getEffectiveScores(m);
+    const tied = isKnockout(m) && home === away;
     const pens = penaltiesFor(m);
     if (tied && eventsEnabled && !penaltiesDecided(pens)) {
       toast('Llave empatada: registra los penales para definir al ganador.', 'error');
       return;
     }
+
+    setScoreDraft((prev) => {
+      const copy = { ...prev };
+      delete copy[m.id];
+      return copy;
+    });
+
     await patchMatch(m, {
       ...(eventsEnabled && isKnockout(m)
         ? {
@@ -246,34 +327,52 @@ export const LiveScoringView: React.FC<LiveScoringViewProps> = ({
           }
         : {}),
       status: 'finished',
-      home_score: m.home_score ?? 0,
-      away_score: m.away_score ?? 0,
+      home_score: home,
+      away_score: away,
       notes: notesDraft[m.id] !== undefined ? notesDraft[m.id] : m.notes,
     });
-    toast('Partido finalizado');
+
+    // Clear manual selection so the next pending match on this court comes up automatically
+    setSelectedMatchByCourt((prev) => {
+      const copy = { ...prev };
+      delete copy[courtId];
+      return copy;
+    });
+
+    toast('Planilla guardada y partido finalizado');
   };
 
-  const handleReopenMatch = (m: Match) => {
-    patchMatch(m, { status: 'in_progress' });
+  const handleSelectForCourt = (courtId: string, matchId: string) => {
+    setSelectedMatchByCourt((prev) => ({ ...prev, [courtId]: matchId }));
   };
 
-  const renderHeroScoreboard = (m: Match) => {
+  const handleReopenMatch = async (m: Match, courtId: string) => {
+    await patchMatch(m, { status: 'in_progress' });
+    setSelectedMatchByCourt((prev) => ({ ...prev, [courtId]: m.id }));
+  };
+
+  const renderHeroScoreboard = (m: Match, courtId: string) => {
     const home = m.home_team_id ? teamsMap.get(m.home_team_id) : null;
     const away = m.away_team_id ? teamsMap.get(m.away_team_id) : null;
     const isBusy = busyMatchId === m.id;
     const isLive = m.status === 'in_progress';
-    const isExpanded = expandedEventsId === m.id;
+    const isFinished = m.status === 'finished';
+    const isPlanillaOpen = !collapsedPlanillaByMatch[m.id];
     const matchEventsCount = events.filter((e) => e.match_id === m.id).length;
 
-    const homeScore = m.home_score ?? 0;
-    const awayScore = m.away_score ?? 0;
+    const draft = scoreDraft[m.id];
+    const homeDisplay = draft !== undefined ? draft.home : String(m.home_score ?? 0);
+    const awayDisplay = draft !== undefined ? draft.away : String(m.away_score ?? 0);
+    const { home: homeScoreNum, away: awayScoreNum } = getEffectiveScores(m);
 
     return (
       <div
-        className={`rounded-2xl border p-4 space-y-4 transition-all ${
+        className={`rounded-2xl border p-3.5 sm:p-4 space-y-4 transition-all ${
           isLive
             ? 'bg-slate-950 border-amber-500/60 ring-1 ring-amber-500/25 shadow-md'
-            : 'bg-slate-950 border-slate-800'
+            : isFinished
+              ? 'bg-slate-950 border-emerald-500/50'
+              : 'bg-slate-950 border-slate-800'
         }`}
       >
         {/* Status & Match Time Strip */}
@@ -282,11 +381,15 @@ export const LiveScoringView: React.FC<LiveScoringViewProps> = ({
             {isLive ? (
               <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300">
                 <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse" />
-                En juego
+                En carga
+              </span>
+            ) : isFinished ? (
+              <span className="inline-flex items-center gap-1 text-[11px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400">
+                Finalizado
               </span>
             ) : (
               <span className="inline-flex items-center gap-1 text-[11px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-sky-500/15 text-sky-400">
-                Próximo turno
+                Por registrar
               </span>
             )}
             <span className="text-xs font-bold text-slate-300 inline-flex items-center gap-1 tabular-nums">
@@ -300,12 +403,12 @@ export const LiveScoringView: React.FC<LiveScoringViewProps> = ({
           </span>
         </div>
 
-        {/* Big Split Scoreboard Display */}
+        {/* Editable Big Scoreboard Display (Type directly OR use + / -) */}
         <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 sm:gap-3 pt-1">
           {/* Home Team */}
-          <div className="flex flex-col items-center text-center gap-2 min-w-0">
+          <div className="flex flex-col items-center text-center gap-1.5 min-w-0">
             <div
-              className="w-11 h-11 sm:w-12 sm:h-12 rounded-xl flex items-center justify-center font-extrabold text-xs sm:text-sm text-white shadow-md"
+              className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl flex items-center justify-center font-extrabold text-xs sm:text-sm text-white shadow-md"
               style={{ backgroundColor: home?.color || '#475569' }}
             >
               {home?.short_name || home?.name.slice(0, 3).toUpperCase() || 'LOC'}
@@ -315,21 +418,42 @@ export const LiveScoringView: React.FC<LiveScoringViewProps> = ({
             </span>
           </div>
 
-          {/* Center Score */}
-          <div className="flex items-center gap-2 sm:gap-3 px-3 sm:px-4 py-2 rounded-2xl bg-slate-900 border border-slate-800">
-            <span className="text-4xl sm:text-5xl font-display font-bold text-white tabular-nums leading-none">
-              {homeScore}
-            </span>
-            <span className="text-2xl font-display text-slate-500 leading-none">:</span>
-            <span className="text-4xl sm:text-5xl font-display font-bold text-white tabular-nums leading-none">
-              {awayScore}
-            </span>
+          {/* Direct Editable Score Inputs */}
+          <div className="flex flex-col items-center gap-1">
+            <div className="flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1.5 rounded-2xl bg-slate-900 border border-slate-700 focus-within:border-emerald-500 transition-colors">
+              <input
+                type="text"
+                inputMode="numeric"
+                pattern="[0-9]*"
+                value={homeDisplay}
+                onFocus={(e) => e.currentTarget.select()}
+                onChange={(e) => handleScoreInputChange(m, 'home', e.target.value)}
+                onBlur={() => commitScoreDraft(m)}
+                aria-label={`Goles de ${home?.name || 'Local'}`}
+                className="w-11 sm:w-13 text-center text-4xl sm:text-5xl font-display font-bold text-white bg-transparent outline-none tabular-nums leading-none"
+              />
+              <span className="text-2xl font-display text-slate-500 leading-none select-none">
+                :
+              </span>
+              <input
+                type="text"
+                inputMode="numeric"
+                pattern="[0-9]*"
+                value={awayDisplay}
+                onFocus={(e) => e.currentTarget.select()}
+                onChange={(e) => handleScoreInputChange(m, 'away', e.target.value)}
+                onBlur={() => commitScoreDraft(m)}
+                aria-label={`Goles de ${away?.name || 'Visitante'}`}
+                className="w-11 sm:w-13 text-center text-4xl sm:text-5xl font-display font-bold text-white bg-transparent outline-none tabular-nums leading-none"
+              />
+            </div>
+            <span className="text-[10px] text-slate-500">Toca el número para escribir</span>
           </div>
 
           {/* Away Team */}
-          <div className="flex flex-col items-center text-center gap-2 min-w-0">
+          <div className="flex flex-col items-center text-center gap-1.5 min-w-0">
             <div
-              className="w-11 h-11 sm:w-12 sm:h-12 rounded-xl flex items-center justify-center font-extrabold text-xs sm:text-sm text-white shadow-md"
+              className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl flex items-center justify-center font-extrabold text-xs sm:text-sm text-white shadow-md"
               style={{ backgroundColor: away?.color || '#475569' }}
             >
               {away?.short_name || away?.name.slice(0, 3).toUpperCase() || 'VIS'}
@@ -340,15 +464,15 @@ export const LiveScoringView: React.FC<LiveScoringViewProps> = ({
           </div>
         </div>
 
-        {/* Big Touch-Friendly +1 GOL / - Controls */}
-        <div className="grid grid-cols-2 gap-2.5 sm:gap-3">
+        {/* Quick +1 / -1 Buttons */}
+        <div className="grid grid-cols-2 gap-2.5">
           <div className="flex items-center gap-1.5">
             <button
               type="button"
-              disabled={isBusy || homeScore <= 0}
+              disabled={isBusy || homeScoreNum <= 0}
               onClick={() => handleGoalDelta(m, 'home', -1)}
               aria-label="Restar 1 gol al local"
-              className="w-10 h-11 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-35 text-slate-200 flex items-center justify-center shrink-0 cursor-pointer"
+              className="w-9 h-10 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-35 text-slate-200 flex items-center justify-center shrink-0 cursor-pointer"
             >
               <Minus className="w-4 h-4" />
             </button>
@@ -356,7 +480,7 @@ export const LiveScoringView: React.FC<LiveScoringViewProps> = ({
               type="button"
               disabled={isBusy}
               onClick={() => handleGoalDelta(m, 'home', 1)}
-              className="flex-1 h-11 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-xs sm:text-sm font-bold flex items-center justify-center gap-1 shadow cursor-pointer"
+              className="flex-1 h-10 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-xs sm:text-sm font-bold flex items-center justify-center gap-1 shadow cursor-pointer"
             >
               <Plus className="w-4 h-4" />
               1 GOL
@@ -366,10 +490,10 @@ export const LiveScoringView: React.FC<LiveScoringViewProps> = ({
           <div className="flex items-center gap-1.5">
             <button
               type="button"
-              disabled={isBusy || awayScore <= 0}
+              disabled={isBusy || awayScoreNum <= 0}
               onClick={() => handleGoalDelta(m, 'away', -1)}
               aria-label="Restar 1 gol al visitante"
-              className="w-10 h-11 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-35 text-slate-200 flex items-center justify-center shrink-0 cursor-pointer"
+              className="w-9 h-10 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-35 text-slate-200 flex items-center justify-center shrink-0 cursor-pointer"
             >
               <Minus className="w-4 h-4" />
             </button>
@@ -377,7 +501,7 @@ export const LiveScoringView: React.FC<LiveScoringViewProps> = ({
               type="button"
               disabled={isBusy}
               onClick={() => handleGoalDelta(m, 'away', 1)}
-              className="flex-1 h-11 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-xs sm:text-sm font-bold flex items-center justify-center gap-1 shadow cursor-pointer"
+              className="flex-1 h-10 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-xs sm:text-sm font-bold flex items-center justify-center gap-1 shadow cursor-pointer"
             >
               <Plus className="w-4 h-4" />
               1 GOL
@@ -386,7 +510,7 @@ export const LiveScoringView: React.FC<LiveScoringViewProps> = ({
         </div>
 
         {/* Penalties (only when knockout match is tied) */}
-        {isTiedKnockout(m) && eventsEnabled && m.home_score !== null && (
+        {isTiedKnockout(m) && eventsEnabled && (
           <PenaltiesInput
             value={penaltiesFor(m)}
             onChange={(v) => setPenaltiesDraft((p) => ({ ...p, [m.id]: v }))}
@@ -395,63 +519,33 @@ export const LiveScoringView: React.FC<LiveScoringViewProps> = ({
           />
         )}
 
-        {/* Primary Action Row: Start / Finish */}
-        <div className="flex flex-wrap items-center gap-2 pt-1">
-          {!isLive ? (
-            <>
-              <button
-                type="button"
-                disabled={isBusy}
-                onClick={() => handleStartMatch(m)}
-                className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white text-xs sm:text-sm font-bold cursor-pointer"
-              >
-                <Play className="w-4 h-4" />
-                Iniciar Partido
-              </button>
-              <button
-                type="button"
-                disabled={isBusy}
-                onClick={() => handleFinishMatch(m)}
-                className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs sm:text-sm font-bold cursor-pointer"
-              >
-                <CheckCircle2 className="w-4 h-4" />
-                Guardar Final
-              </button>
-            </>
-          ) : (
-            <button
-              type="button"
-              disabled={isBusy}
-              onClick={() => handleFinishMatch(m)}
-              className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-sm font-bold shadow cursor-pointer"
-            >
-              <CheckCircle2 className="w-4 h-4" />
-              Finalizar Partido y Sumar Puntos
-            </button>
-          )}
-        </div>
-
-        {/* Collapsible Events & Notes Drawer */}
-        <div className="pt-2 border-t border-slate-800">
+        {/* Planilla Section (OPEN BY DEFAULT for fast transcription of paper sheets) */}
+        <div className="pt-2.5 border-t border-slate-800 space-y-3">
           <button
             type="button"
-            onClick={() => setExpandedEventsId(isExpanded ? null : m.id)}
-            className="w-full flex items-center justify-between text-xs font-medium text-slate-400 hover:text-slate-200 cursor-pointer"
+            onClick={() =>
+              setCollapsedPlanillaByMatch((prev) => ({ ...prev, [m.id]: isPlanillaOpen }))
+            }
+            className="w-full flex items-center justify-between text-xs font-semibold text-slate-300 hover:text-white cursor-pointer"
           >
             <span className="inline-flex items-center gap-1.5">
-              <FileText className="w-3.5 h-3.5" />
-              {eventsEnabled ? 'Goleadores, tarjetas y notas' : 'Notas del partido'}
+              <ClipboardList className="w-3.5 h-3.5 text-emerald-400" />
+              {eventsEnabled ? 'Goleadores y tarjetas (Planilla)' : 'Observaciones del partido'}
               {matchEventsCount > 0 && (
                 <span className="px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 font-bold text-[10px]">
                   {matchEventsCount}
                 </span>
               )}
             </span>
-            {isExpanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+            {isPlanillaOpen ? (
+              <ChevronUp className="w-4 h-4 text-slate-400" />
+            ) : (
+              <ChevronDown className="w-4 h-4 text-slate-400" />
+            )}
           </button>
 
-          {isExpanded && (
-            <div className="pt-3 space-y-3">
+          {isPlanillaOpen && (
+            <div className="space-y-3">
               {eventsEnabled && home && away && (
                 <MatchEvents
                   match={m}
@@ -460,21 +554,36 @@ export const LiveScoringView: React.FC<LiveScoringViewProps> = ({
                   events={events}
                   players={players}
                   onChanged={onRefresh}
+                  onEnsureTeamScore={(side, minScore) => handleEnsureTeamScore(m, side, minScore)}
                   hideTitle
                 />
               )}
-              <input
-                type="text"
-                value={notesDraft[m.id] !== undefined ? notesDraft[m.id] : m.notes || ''}
-                onChange={(e) => setNotesDraft((p) => ({ ...p, [m.id]: e.target.value }))}
-                onBlur={() => handleSaveNotes(m)}
-                aria-label="Notas del partido"
-                placeholder="Observaciones o incidencias (se guardan al salir)..."
-                className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-200"
-              />
+              <div className="flex items-center gap-2">
+                <FileText className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                <input
+                  type="text"
+                  value={notesDraft[m.id] !== undefined ? notesDraft[m.id] : m.notes || ''}
+                  onChange={(e) => setNotesDraft((p) => ({ ...p, [m.id]: e.target.value }))}
+                  onBlur={() => handleSaveNotes(m)}
+                  aria-label="Observaciones del partido"
+                  placeholder="Observaciones / incidencias de la planilla..."
+                  className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200"
+                />
+              </div>
             </div>
           )}
         </div>
+
+        {/* Single Clear Save & Finish Button */}
+        <button
+          type="button"
+          disabled={isBusy}
+          onClick={() => handleFinishMatch(m, courtId)}
+          className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-sm font-bold shadow cursor-pointer"
+        >
+          <CheckCircle2 className="w-4 h-4" />
+          {isFinished ? 'Guardar Cambios' : 'Guardar Planilla y Finalizar Partido'}
+        </button>
       </div>
     );
   };
@@ -491,10 +600,11 @@ export const LiveScoringView: React.FC<LiveScoringViewProps> = ({
         <div>
           <h2 className="text-3xl font-display tracking-wider text-white flex items-center gap-2">
             <Radio className="w-6 h-6 text-amber-400" />
-            Mesa de Control por Canchas
+            Mesa de Control y Planillas
           </h2>
           <p className="text-xs sm:text-sm text-slate-400">
-            Controla cada cancha en paralelo: toca <strong>+1 GOL</strong> y pulsa <strong>Finalizar</strong> para pasar automáticamente al siguiente turno.
+            Escribe el marcador directo o toca <strong>+</strong> en cada jugador para pasar la
+            planilla y pulsar <strong>Guardar Planilla y Finalizar</strong>.
           </p>
         </div>
 
@@ -502,7 +612,7 @@ export const LiveScoringView: React.FC<LiveScoringViewProps> = ({
           {liveCount > 0 && (
             <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-500/15 border border-amber-500/30 text-amber-300 tabular-nums">
               <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse" />
-              {liveCount} en vivo
+              {liveCount} en carga
             </span>
           )}
           <span className="px-2.5 py-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 tabular-nums">
@@ -609,35 +719,35 @@ export const LiveScoringView: React.FC<LiveScoringViewProps> = ({
 
                 {/* Court Body */}
                 <div className="p-3.5 sm:p-4 space-y-4 flex-1">
-                  {/* Featured Active / Next Match */}
+                  {/* Featured Active / Selected Match */}
                   {col.featured ? (
-                    renderHeroScoreboard(col.featured)
+                    renderHeroScoreboard(col.featured, col.id)
                   ) : (
                     <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-6 text-center space-y-1.5">
                       <CheckCircle2 className="w-7 h-7 text-emerald-400 mx-auto" />
                       <p className="text-sm font-semibold text-slate-200">
                         {col.total === 0
                           ? 'Sin partidos en esta cancha este día'
-                          : '¡Jornada completada en esta cancha!'}
+                          : '¡Todas las planillas cargadas en esta cancha!'}
                       </p>
                     </div>
                   )}
 
-                  {/* Upcoming Queue for this Court */}
+                  {/* Pending Queue for this Court */}
                   {col.queue.length > 0 && (
                     <div className="space-y-2">
                       <h4 className="text-[11px] font-bold uppercase tracking-wider text-slate-400 px-1">
-                        Próximos en {col.name} ({col.queue.length})
+                        Otros partidos en {col.name} ({col.queue.length})
                       </h4>
                       <div className="space-y-2">
                         {col.queue.map((m) => {
                           const home = m.home_team_id ? teamsMap.get(m.home_team_id) : null;
                           const away = m.away_team_id ? teamsMap.get(m.away_team_id) : null;
-                          const isBusy = busyMatchId === m.id;
                           return (
                             <div
                               key={m.id}
-                              className="bg-slate-950/70 border border-slate-800 hover:border-slate-700 rounded-xl px-3 py-2.5 flex items-center justify-between gap-2.5 transition-colors"
+                              onClick={() => handleSelectForCourt(col.id, m.id)}
+                              className="bg-slate-950/70 border border-slate-800 hover:border-emerald-500/50 rounded-xl px-3 py-2.5 flex items-center justify-between gap-2.5 transition-colors cursor-pointer"
                             >
                               <div className="min-w-0 flex-1 space-y-0.5">
                                 <div className="flex items-center gap-2 text-[11px] text-slate-400">
@@ -664,12 +774,14 @@ export const LiveScoringView: React.FC<LiveScoringViewProps> = ({
 
                               <button
                                 type="button"
-                                disabled={isBusy}
-                                onClick={() => handleStartMatch(m)}
-                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-amber-600 text-slate-200 hover:text-white text-xs font-bold shrink-0 transition-colors cursor-pointer"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleSelectForCourt(col.id, m.id);
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-emerald-600 text-slate-200 hover:text-white text-xs font-bold shrink-0 transition-colors cursor-pointer"
                               >
-                                <Play className="w-3 h-3" />
-                                Iniciar
+                                <ClipboardList className="w-3.5 h-3.5" />
+                                Cargar
                               </button>
                             </div>
                           );
@@ -745,8 +857,8 @@ export const LiveScoringView: React.FC<LiveScoringViewProps> = ({
                                 <button
                                   type="button"
                                   disabled={isBusy}
-                                  onClick={() => handleReopenMatch(m)}
-                                  title="Reabrir para editar marcador"
+                                  onClick={() => handleReopenMatch(m, col.id)}
+                                  title="Editar planilla de este partido"
                                   className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 shrink-0 cursor-pointer"
                                 >
                                   <RotateCcw className="w-3.5 h-3.5" />
