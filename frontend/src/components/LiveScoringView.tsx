@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api/client';
 import { Court, Match, MatchEvent, Player, Team, Tournament } from '../types';
-import { formatHour12h, STAGE_LABELS, STATUS_LABELS } from '../utils/formatters';
+import { formatHour12h, STAGE_LABELS } from '../utils/formatters';
 import { formatPenalties, isKnockout } from '../utils/matches';
 import { MatchEvents } from './MatchEvents';
 import { PenaltiesDraft, penaltiesDecided, PenaltiesInput } from './PenaltiesInput';
@@ -32,6 +32,27 @@ interface LiveScoringViewProps {
   onMatchUpdated: (m: Match) => void;
   onRefresh: () => Promise<void>;
 }
+
+const COURT_ACCENTS = [
+  {
+    headerBg: 'bg-emerald-600',
+    ring: 'border-emerald-500/40',
+    badge: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30',
+    dot: 'bg-emerald-400',
+  },
+  {
+    headerBg: 'bg-sky-600',
+    ring: 'border-sky-500/40',
+    badge: 'bg-sky-500/15 text-sky-400 border-sky-500/30',
+    dot: 'bg-sky-400',
+  },
+  {
+    headerBg: 'bg-amber-600',
+    ring: 'border-amber-500/40',
+    badge: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
+    dot: 'bg-amber-400',
+  },
+];
 
 function getLocalDateKey(iso: string | null): string {
   if (!iso) return 'unscheduled';
@@ -50,19 +71,16 @@ function formatDayChip(dateKey: string): string {
   return `${w.charAt(0).toUpperCase() + w.slice(1)} ${d} ${mon}`;
 }
 
-function getTimeSlot(iso: string | null): { sortMin: number; label: string } {
-  if (!iso) return { sortMin: 9999, label: 'Sin hora' };
+function formatTimeLabel(iso: string | null): string {
+  if (!iso) return 'Sin hora';
   const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return { sortMin: 9999, label: 'Sin hora' };
-  return {
-    sortMin: d.getHours() * 60 + d.getMinutes(),
-    label: formatHour12h(d.getHours(), d.getMinutes()),
-  };
+  if (Number.isNaN(d.getTime())) return 'Sin hora';
+  return formatHour12h(d.getHours(), d.getMinutes());
 }
 
 function formatStageTag(m: Match): string {
   if (m.stage === 'group' && m.group_name) return `${m.group_name} · F${m.round_number}`;
-  if (m.stage === 'league') return `F${m.round_number}`;
+  if (m.stage === 'league') return `Fecha ${m.round_number}`;
   return STAGE_LABELS[m.stage] || m.stage;
 }
 
@@ -78,7 +96,6 @@ export const LiveScoringView: React.FC<LiveScoringViewProps> = ({
   onRefresh,
 }) => {
   const teamsMap = useMemo(() => new Map(teams.map((t) => [t.id, t])), [teams]);
-  const courtsMap = useMemo(() => new Map(courts.map((c) => [c.id, c])), [courts]);
 
   const availableDays = useMemo(() => {
     const set = new Set<string>();
@@ -90,7 +107,6 @@ export const LiveScoringView: React.FC<LiveScoringViewProps> = ({
     });
   }, [matches]);
 
-  // Auto-select the first day that still has live or scheduled matches (so the view starts clean & focused)
   const defaultDay = useMemo(() => {
     const activeDay = availableDays.find((dk) =>
       matches.some(
@@ -103,11 +119,12 @@ export const LiveScoringView: React.FC<LiveScoringViewProps> = ({
   }, [availableDays, matches]);
 
   const [selectedDay, setSelectedDay] = useState<string>(defaultDay);
-  const [statusFilter, setStatusFilter] = useState<'all' | 'in_progress' | 'scheduled' | 'finished'>('all');
+  const [mobileCourtFilter, setMobileCourtFilter] = useState<string>('all');
   const [busyMatchId, setBusyMatchId] = useState<string | null>(null);
   const [notesDraft, setNotesDraft] = useState<Record<string, string>>({});
   const [penaltiesDraft, setPenaltiesDraft] = useState<Record<string, PenaltiesDraft>>({});
-  const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [expandedEventsId, setExpandedEventsId] = useState<string | null>(null);
+  const [showFinishedByCourt, setShowFinishedByCourt] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     if (selectedDay !== 'all' && availableDays.length > 0 && !availableDays.includes(selectedDay)) {
@@ -115,65 +132,51 @@ export const LiveScoringView: React.FC<LiveScoringViewProps> = ({
     }
   }, [availableDays, defaultDay, selectedDay]);
 
-  const liveMatches = useMemo(
-    () => matches.filter((m) => m.status === 'in_progress'),
-    [matches]
-  );
+  const dayMatches = useMemo(() => {
+    return matches
+      .filter((m) => selectedDay === 'all' || getLocalDateKey(m.scheduled_at) === selectedDay)
+      .sort((a, b) => (a.scheduled_at || '9999').localeCompare(b.scheduled_at || '9999'));
+  }, [matches, selectedDay]);
 
-  const finishedCount = useMemo(
-    () => matches.filter((m) => m.status === 'finished').length,
-    [matches]
-  );
+  // Build court columns: active courts + any court referenced in dayMatches + 'unassigned' if needed
+  const courtColumns = useMemo(() => {
+    const orderedCourts: { id: string; name: string; surface?: string }[] = courts
+      .filter((c) => c.is_active || dayMatches.some((m) => m.court_id === c.id))
+      .map((c) => ({ id: c.id, name: c.name, surface: c.surface }));
 
-  const filteredMatches = useMemo(() => {
-    return matches.filter((m) => {
-      if (selectedDay !== 'all' && getLocalDateKey(m.scheduled_at) !== selectedDay) return false;
-      if (statusFilter !== 'all' && m.status !== statusFilter) return false;
-      return true;
-    });
-  }, [matches, selectedDay, statusFilter]);
-
-  // Group by Day -> Time Slot (parallel courts side by side)
-  const groupedByDayAndTime = useMemo(() => {
-    const dayMap = new Map<string, Match[]>();
-    for (const m of filteredMatches) {
-      const dk = getLocalDateKey(m.scheduled_at);
-      const arr = dayMap.get(dk) || [];
-      arr.push(m);
-      dayMap.set(dk, arr);
+    const hasUnassigned = dayMatches.some((m) => !m.court_id);
+    if (hasUnassigned) {
+      orderedCourts.push({ id: '__none__', name: 'Sin cancha asignada' });
     }
 
-    const sortedDays = Array.from(dayMap.keys()).sort((a, b) => {
-      if (a === 'unscheduled') return 1;
-      if (b === 'unscheduled') return -1;
-      return a.localeCompare(b);
+    return orderedCourts.map((court, idx) => {
+      const cMatches = dayMatches.filter((m) =>
+        court.id === '__none__' ? !m.court_id : m.court_id === court.id
+      );
+      const live = cMatches.filter((m) => m.status === 'in_progress');
+      const upcoming = cMatches.filter((m) => m.status === 'scheduled' || m.status === 'postponed');
+      const finished = cMatches.filter((m) => m.status === 'finished');
+
+      // Featured match at the top of the court column: active live match, or first upcoming match
+      const featured = live[0] || upcoming[0] || null;
+      const extraLive = live.slice(1);
+      const queue = featured
+        ? [...extraLive, ...upcoming.filter((m) => m.id !== featured.id)]
+        : [];
+
+      return {
+        ...court,
+        accent: COURT_ACCENTS[idx % COURT_ACCENTS.length],
+        featured,
+        queue,
+        finished,
+        total: cMatches.length,
+      };
     });
+  }, [courts, dayMatches]);
 
-    return sortedDays.map((dayKey) => {
-      const dayItems = dayMap.get(dayKey) || [];
-      const slotMap = new Map<number, { label: string; matches: Match[] }>();
-      for (const m of dayItems) {
-        const { sortMin, label } = getTimeSlot(m.scheduled_at);
-        const slot = slotMap.get(sortMin) || { label, matches: [] };
-        slot.matches.push(m);
-        slotMap.set(sortMin, slot);
-      }
-
-      const slots = Array.from(slotMap.entries())
-        .sort((a, b) => a[0] - b[0])
-        .map(([sortMin, slot]) => ({
-          sortMin,
-          label: slot.label,
-          matches: [...slot.matches].sort((a, b) => {
-            const cA = a.court_id ? courtsMap.get(a.court_id)?.name || '' : 'ZZZ';
-            const cB = b.court_id ? courtsMap.get(b.court_id)?.name || '' : 'ZZZ';
-            return cA.localeCompare(cB);
-          }),
-        }));
-
-      return { dayKey, label: formatDayChip(dayKey), slots };
-    });
-  }, [filteredMatches, courtsMap]);
+  const liveCount = useMemo(() => matches.filter((m) => m.status === 'in_progress').length, [matches]);
+  const finishedCount = useMemo(() => matches.filter((m) => m.status === 'finished').length, [matches]);
 
   const patchMatch = async (
     m: Match,
@@ -254,249 +257,201 @@ export const LiveScoringView: React.FC<LiveScoringViewProps> = ({
     patchMatch(m, { status: 'in_progress' });
   };
 
-  const renderCompactCard = (m: Match) => {
+  const renderHeroScoreboard = (m: Match) => {
     const home = m.home_team_id ? teamsMap.get(m.home_team_id) : null;
     const away = m.away_team_id ? teamsMap.get(m.away_team_id) : null;
-    const court = m.court_id ? courtsMap.get(m.court_id) : null;
     const isBusy = busyMatchId === m.id;
     const isLive = m.status === 'in_progress';
-    const isFinished = m.status === 'finished';
-    const isExpanded = expandedId === m.id;
+    const isExpanded = expandedEventsId === m.id;
     const matchEventsCount = events.filter((e) => e.match_id === m.id).length;
 
     const homeScore = m.home_score ?? 0;
     const awayScore = m.away_score ?? 0;
-    const homeWinning = isFinished && homeScore > awayScore;
-    const awayWinning = isFinished && awayScore > homeScore;
 
     return (
       <div
-        key={m.id}
-        className={`rounded-2xl border transition-all overflow-hidden ${
+        className={`rounded-2xl border p-4 space-y-4 transition-all ${
           isLive
-            ? 'bg-slate-900 border-amber-500/60 ring-1 ring-amber-500/25 shadow-lg'
-            : isFinished
-            ? 'bg-slate-900/90 border-emerald-500/30'
-            : 'bg-slate-900 border-slate-800 hover:border-slate-700'
+            ? 'bg-slate-950 border-amber-500/60 ring-1 ring-amber-500/25 shadow-md'
+            : 'bg-slate-950 border-slate-800'
         }`}
       >
-        {/* Slim Header: Court + Stage + Primary Status Action */}
-        <div className="px-3.5 py-2 border-b border-slate-800/80 bg-slate-950/50 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
-            <span className="inline-flex items-center gap-1 text-xs font-bold text-slate-200 truncate">
-              <MapPin className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-              {court ? court.name : 'Sin cancha'}
-            </span>
-            <span className="text-[10px] font-semibold uppercase tracking-wider px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 shrink-0">
-              {formatStageTag(m)}
+        {/* Status & Match Time Strip */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            {isLive ? (
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300">
+                <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse" />
+                En juego
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1 text-[11px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-sky-500/15 text-sky-400">
+                Próximo turno
+              </span>
+            )}
+            <span className="text-xs font-bold text-slate-300 inline-flex items-center gap-1 tabular-nums">
+              <Clock className="w-3.5 h-3.5 text-slate-500" />
+              {formatTimeLabel(m.scheduled_at)}
             </span>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
-            {m.status === 'scheduled' && (
-              <>
-                <button
-                  type="button"
-                  disabled={isBusy}
-                  onClick={() => handleStartMatch(m)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white text-[11px] font-bold cursor-pointer"
-                >
-                  <Play className="w-3 h-3" />
-                  Iniciar
-                </button>
-                <button
-                  type="button"
-                  disabled={isBusy}
-                  onClick={() => handleFinishMatch(m)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-[11px] font-bold cursor-pointer"
-                >
-                  <CheckCircle2 className="w-3 h-3" />
-                  Finalizar
-                </button>
-              </>
-            )}
+          <span className="text-[11px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded bg-slate-800 text-slate-300">
+            {formatStageTag(m)}
+          </span>
+        </div>
 
-            {isLive && (
-              <>
-                <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300">
-                  <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
-                  En vivo
-                </span>
-                <button
-                  type="button"
-                  disabled={isBusy}
-                  onClick={() => handleFinishMatch(m)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-[11px] font-bold cursor-pointer"
-                >
-                  <CheckCircle2 className="w-3 h-3" />
-                  Finalizar
-                </button>
-              </>
-            )}
+        {/* Big Split Scoreboard Display */}
+        <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 sm:gap-3 pt-1">
+          {/* Home Team */}
+          <div className="flex flex-col items-center text-center gap-2 min-w-0">
+            <div
+              className="w-11 h-11 sm:w-12 sm:h-12 rounded-xl flex items-center justify-center font-extrabold text-xs sm:text-sm text-white shadow-md"
+              style={{ backgroundColor: home?.color || '#475569' }}
+            >
+              {home?.short_name || home?.name.slice(0, 3).toUpperCase() || 'LOC'}
+            </div>
+            <span className="text-xs sm:text-sm font-bold text-slate-100 line-clamp-2 min-h-[2.25rem] flex items-center justify-center px-1">
+              {home ? home.name : 'Por definir'}
+            </span>
+          </div>
 
-            {isFinished && (
-              <>
-                <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400">
-                  {STATUS_LABELS.finished}
-                </span>
-                <button
-                  type="button"
-                  disabled={isBusy}
-                  onClick={() => handleReopenMatch(m)}
-                  title="Reabrir para editar marcador"
-                  className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                </button>
-              </>
-            )}
+          {/* Center Score */}
+          <div className="flex items-center gap-2 sm:gap-3 px-3 sm:px-4 py-2 rounded-2xl bg-slate-900 border border-slate-800">
+            <span className="text-4xl sm:text-5xl font-display font-bold text-white tabular-nums leading-none">
+              {homeScore}
+            </span>
+            <span className="text-2xl font-display text-slate-500 leading-none">:</span>
+            <span className="text-4xl sm:text-5xl font-display font-bold text-white tabular-nums leading-none">
+              {awayScore}
+            </span>
+          </div>
+
+          {/* Away Team */}
+          <div className="flex flex-col items-center text-center gap-2 min-w-0">
+            <div
+              className="w-11 h-11 sm:w-12 sm:h-12 rounded-xl flex items-center justify-center font-extrabold text-xs sm:text-sm text-white shadow-md"
+              style={{ backgroundColor: away?.color || '#475569' }}
+            >
+              {away?.short_name || away?.name.slice(0, 3).toUpperCase() || 'VIS'}
+            </div>
+            <span className="text-xs sm:text-sm font-bold text-slate-100 line-clamp-2 min-h-[2.25rem] flex items-center justify-center px-1">
+              {away ? away.name : 'Por definir'}
+            </span>
           </div>
         </div>
 
-        {/* Compact Scoreboard Body (2 sleek horizontal rows) */}
-        <div className="px-3.5 py-3 space-y-2">
-          {/* Home Row */}
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <span
-                className="w-7 h-7 rounded-lg flex items-center justify-center font-extrabold text-[10px] text-white shrink-0 shadow-xs"
-                style={{ backgroundColor: home?.color || '#475569' }}
-              >
-                {home?.short_name || home?.name.slice(0, 3).toUpperCase() || 'LOC'}
-              </span>
-              <span
-                className={`text-sm font-bold truncate ${
-                  homeWinning ? 'text-emerald-400' : 'text-slate-100'
-                }`}
-              >
-                {home ? home.name : 'Por definir'}
-              </span>
-            </div>
-
-            <div className="flex items-center gap-1.5 shrink-0">
-              {!isFinished && (
-                <button
-                  type="button"
-                  disabled={isBusy || homeScore <= 0}
-                  onClick={() => handleGoalDelta(m, 'home', -1)}
-                  aria-label="Restar gol local"
-                  className="w-8 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-30 text-white flex items-center justify-center cursor-pointer"
-                >
-                  <Minus className="w-3.5 h-3.5" />
-                </button>
-              )}
-              <span
-                className={`w-9 text-center text-2xl font-display font-bold tabular-nums ${
-                  homeWinning ? 'text-emerald-400' : 'text-white'
-                }`}
-              >
-                {m.home_score ?? 0}
-              </span>
-              {!isFinished && (
-                <button
-                  type="button"
-                  disabled={isBusy}
-                  onClick={() => handleGoalDelta(m, 'home', 1)}
-                  aria-label="Sumar gol local"
-                  className="w-8 h-8 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-30 text-white flex items-center justify-center cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                </button>
-              )}
-            </div>
+        {/* Big Touch-Friendly +1 GOL / - Controls */}
+        <div className="grid grid-cols-2 gap-2.5 sm:gap-3">
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={isBusy || homeScore <= 0}
+              onClick={() => handleGoalDelta(m, 'home', -1)}
+              aria-label="Restar 1 gol al local"
+              className="w-10 h-11 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-35 text-slate-200 flex items-center justify-center shrink-0 cursor-pointer"
+            >
+              <Minus className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => handleGoalDelta(m, 'home', 1)}
+              className="flex-1 h-11 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-xs sm:text-sm font-bold flex items-center justify-center gap-1 shadow cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              1 GOL
+            </button>
           </div>
 
-          {/* Away Row */}
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <span
-                className="w-7 h-7 rounded-lg flex items-center justify-center font-extrabold text-[10px] text-white shrink-0 shadow-xs"
-                style={{ backgroundColor: away?.color || '#475569' }}
-              >
-                {away?.short_name || away?.name.slice(0, 3).toUpperCase() || 'VIS'}
-              </span>
-              <span
-                className={`text-sm font-bold truncate ${
-                  awayWinning ? 'text-emerald-400' : 'text-slate-100'
-                }`}
-              >
-                {away ? away.name : 'Por definir'}
-              </span>
-            </div>
-
-            <div className="flex items-center gap-1.5 shrink-0">
-              {!isFinished && (
-                <button
-                  type="button"
-                  disabled={isBusy || awayScore <= 0}
-                  onClick={() => handleGoalDelta(m, 'away', -1)}
-                  aria-label="Restar gol visitante"
-                  className="w-8 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-30 text-white flex items-center justify-center cursor-pointer"
-                >
-                  <Minus className="w-3.5 h-3.5" />
-                </button>
-              )}
-              <span
-                className={`w-9 text-center text-2xl font-display font-bold tabular-nums ${
-                  awayWinning ? 'text-emerald-400' : 'text-white'
-                }`}
-              >
-                {m.away_score ?? 0}
-              </span>
-              {!isFinished && (
-                <button
-                  type="button"
-                  disabled={isBusy}
-                  onClick={() => handleGoalDelta(m, 'away', 1)}
-                  aria-label="Sumar gol visitante"
-                  className="w-8 h-8 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-30 text-white flex items-center justify-center cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                </button>
-              )}
-            </div>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={isBusy || awayScore <= 0}
+              onClick={() => handleGoalDelta(m, 'away', -1)}
+              aria-label="Restar 1 gol al visitante"
+              className="w-10 h-11 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-35 text-slate-200 flex items-center justify-center shrink-0 cursor-pointer"
+            >
+              <Minus className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => handleGoalDelta(m, 'away', 1)}
+              className="flex-1 h-11 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-xs sm:text-sm font-bold flex items-center justify-center gap-1 shadow cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              1 GOL
+            </button>
           </div>
+        </div>
 
-          {/* Penalties inline only when knockout match is tied */}
-          {isTiedKnockout(m) && eventsEnabled && m.home_score !== null && !isFinished && (
-            <div className="pt-1">
-              <PenaltiesInput
-                value={penaltiesFor(m)}
-                onChange={(v) => setPenaltiesDraft((p) => ({ ...p, [m.id]: v }))}
-                homeName={home?.name || 'local'}
-                awayName={away?.name || 'visitante'}
-              />
-            </div>
-          )}
-          {isFinished && formatPenalties(m) && (
-            <p className="text-center text-xs font-bold text-amber-300 pt-0.5">
-              {formatPenalties(m)}
-            </p>
+        {/* Penalties (only when knockout match is tied) */}
+        {isTiedKnockout(m) && eventsEnabled && m.home_score !== null && (
+          <PenaltiesInput
+            value={penaltiesFor(m)}
+            onChange={(v) => setPenaltiesDraft((p) => ({ ...p, [m.id]: v }))}
+            homeName={home?.name || 'local'}
+            awayName={away?.name || 'visitante'}
+          />
+        )}
+
+        {/* Primary Action Row: Start / Finish */}
+        <div className="flex flex-wrap items-center gap-2 pt-1">
+          {!isLive ? (
+            <>
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => handleStartMatch(m)}
+                className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white text-xs sm:text-sm font-bold cursor-pointer"
+              >
+                <Play className="w-4 h-4" />
+                Iniciar Partido
+              </button>
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => handleFinishMatch(m)}
+                className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs sm:text-sm font-bold cursor-pointer"
+              >
+                <CheckCircle2 className="w-4 h-4" />
+                Guardar Final
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => handleFinishMatch(m)}
+              className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-sm font-bold shadow cursor-pointer"
+            >
+              <CheckCircle2 className="w-4 h-4" />
+              Finalizar Partido y Sumar Puntos
+            </button>
           )}
         </div>
 
-        {/* Slim Collapsible Footer for Events & Notes */}
-        <div className="px-3.5 py-1.5 border-t border-slate-800/70 bg-slate-950/35">
+        {/* Collapsible Events & Notes Drawer */}
+        <div className="pt-2 border-t border-slate-800">
           <button
             type="button"
-            onClick={() => setExpandedId(isExpanded ? null : m.id)}
-            className="w-full flex items-center justify-between text-[11px] font-medium text-slate-400 hover:text-slate-200 cursor-pointer"
+            onClick={() => setExpandedEventsId(isExpanded ? null : m.id)}
+            className="w-full flex items-center justify-between text-xs font-medium text-slate-400 hover:text-slate-200 cursor-pointer"
           >
             <span className="inline-flex items-center gap-1.5">
-              <FileText className="w-3 h-3" />
-              {eventsEnabled ? `Goles, tarjetas y notas` : 'Notas del partido'}
+              <FileText className="w-3.5 h-3.5" />
+              {eventsEnabled ? 'Goleadores, tarjetas y notas' : 'Notas del partido'}
               {matchEventsCount > 0 && (
-                <span className="px-1.5 py-0.2 rounded-full bg-emerald-500/15 text-emerald-400 font-bold text-[10px]">
+                <span className="px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 font-bold text-[10px]">
                   {matchEventsCount}
                 </span>
               )}
-              {m.notes && <span className="text-slate-500 truncate max-w-[140px]">· {m.notes}</span>}
             </span>
-            {isExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+            {isExpanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
           </button>
 
           {isExpanded && (
-            <div className="pt-3 pb-1.5 space-y-3">
+            <div className="pt-3 space-y-3">
               {eventsEnabled && home && away && (
                 <MatchEvents
                   match={m}
@@ -508,23 +463,26 @@ export const LiveScoringView: React.FC<LiveScoringViewProps> = ({
                   hideTitle
                 />
               )}
-              {!isFinished && (
-                <input
-                  type="text"
-                  value={notesDraft[m.id] !== undefined ? notesDraft[m.id] : m.notes || ''}
-                  onChange={(e) => setNotesDraft((p) => ({ ...p, [m.id]: e.target.value }))}
-                  onBlur={() => handleSaveNotes(m)}
-                  aria-label="Notas del partido"
-                  placeholder="Observaciones o notas (se guardan al salir)..."
-                  className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-1.5 text-xs text-slate-200"
-                />
-              )}
+              <input
+                type="text"
+                value={notesDraft[m.id] !== undefined ? notesDraft[m.id] : m.notes || ''}
+                onChange={(e) => setNotesDraft((p) => ({ ...p, [m.id]: e.target.value }))}
+                onBlur={() => handleSaveNotes(m)}
+                aria-label="Notas del partido"
+                placeholder="Observaciones o incidencias (se guardan al salir)..."
+                className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-200"
+              />
             </div>
           )}
         </div>
       </div>
     );
   };
+
+  const visibleColumns = useMemo(() => {
+    if (mobileCourtFilter === 'all') return courtColumns;
+    return courtColumns.filter((c) => c.id === mobileCourtFilter);
+  }, [courtColumns, mobileCourtFilter]);
 
   return (
     <div className="space-y-5">
@@ -533,18 +491,18 @@ export const LiveScoringView: React.FC<LiveScoringViewProps> = ({
         <div>
           <h2 className="text-3xl font-display tracking-wider text-white flex items-center gap-2">
             <Radio className="w-6 h-6 text-amber-400" />
-            Marcador en Vivo
+            Mesa de Control por Canchas
           </h2>
           <p className="text-xs sm:text-sm text-slate-400">
-            Toca <strong>+</strong> o <strong>-</strong> para anotar goles y pulsa <strong>Finalizar</strong> para actualizar la tabla.
+            Controla cada cancha en paralelo: toca <strong>+1 GOL</strong> y pulsa <strong>Finalizar</strong> para pasar automáticamente al siguiente turno.
           </p>
         </div>
 
         <div className="flex items-center gap-2 text-xs font-semibold">
-          {liveMatches.length > 0 && (
+          {liveCount > 0 && (
             <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-500/15 border border-amber-500/30 text-amber-300 tabular-nums">
               <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse" />
-              {liveMatches.length} en vivo
+              {liveCount} en vivo
             </span>
           )}
           <span className="px-2.5 py-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 tabular-nums">
@@ -553,21 +511,8 @@ export const LiveScoringView: React.FC<LiveScoringViewProps> = ({
         </div>
       </div>
 
-      {/* Live Now Strip (only when there are matches actively playing) */}
-      {liveMatches.length > 0 && statusFilter !== 'finished' && (
-        <div className="bg-amber-500/5 border border-amber-500/30 rounded-2xl p-3.5 space-y-3">
-          <div className="text-xs font-bold uppercase tracking-wider text-amber-300 flex items-center gap-2">
-            <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse" />
-            En juego ahora ({liveMatches.length})
-          </div>
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-            {liveMatches.map(renderCompactCard)}
-          </div>
-        </div>
-      )}
-
-      {/* Single Compact Filter Bar: Day Tabs + Status Pills */}
-      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-2.5 flex flex-col md:flex-row md:items-center justify-between gap-2.5">
+      {/* Day Tabs + Mobile Court Quick Switcher */}
+      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
         <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
           {availableDays.map((dk) => (
             <button
@@ -596,70 +541,227 @@ export const LiveScoringView: React.FC<LiveScoringViewProps> = ({
           )}
         </div>
 
-        <div className="inline-flex rounded-xl bg-slate-950 border border-slate-800 p-0.5 self-start md:self-auto">
-          {(
-            [
-              ['all', 'Todos'],
-              ['in_progress', 'En vivo'],
-              ['scheduled', 'Por jugar'],
-              ['finished', 'Finalizados'],
-            ] as const
-          ).map(([val, label]) => (
+        {/* Mobile/Tablet Court Selector */}
+        {courtColumns.length > 1 && (
+          <div className="flex lg:hidden items-center gap-1.5 overflow-x-auto no-scrollbar pt-1 sm:pt-0 border-t sm:border-t-0 border-slate-800">
             <button
-              key={val}
-              onClick={() => setStatusFilter(val)}
-              className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer ${
-                statusFilter === val
+              onClick={() => setMobileCourtFilter('all')}
+              className={`px-2.5 py-1 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer ${
+                mobileCourtFilter === 'all'
                   ? 'bg-slate-700 text-white'
                   : 'text-slate-400 hover:text-white'
               }`}
             >
-              {label}
+              Todas las canchas
             </button>
-          ))}
-        </div>
+            {courtColumns.map((c) => (
+              <button
+                key={c.id}
+                onClick={() => setMobileCourtFilter(c.id)}
+                className={`px-2.5 py-1 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer ${
+                  mobileCourtFilter === c.id
+                    ? 'bg-slate-700 text-white'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                {c.name}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
-      {/* Matches Grouped by Time Slot */}
-      {groupedByDayAndTime.length === 0 ? (
-        <div className="bg-slate-900 border border-slate-800 rounded-2xl p-8 text-center space-y-2">
-          <Trophy className="w-7 h-7 text-slate-600 mx-auto" />
-          <p className="text-sm text-slate-300 font-medium">
-            No hay partidos en {tournament.name} con este filtro.
+      {/* Split Court Columns */}
+      {courtColumns.length === 0 ? (
+        <div className="bg-slate-900 border border-slate-800 rounded-2xl p-10 text-center space-y-2">
+          <Trophy className="w-8 h-8 text-slate-600 mx-auto" />
+          <p className="text-slate-300 font-medium">
+            No hay partidos programados en {tournament.name} para este día.
           </p>
         </div>
       ) : (
-        <div className="space-y-6">
-          {groupedByDayAndTime.map((dayGroup) => (
-            <div key={dayGroup.dayKey} className="space-y-4">
-              {selectedDay === 'all' && (
-                <h3 className="text-lg font-display tracking-wider text-emerald-400 border-b border-slate-800 pb-1.5">
-                  {dayGroup.label}
-                </h3>
-              )}
-
-              <div className="space-y-4">
-                {dayGroup.slots.map((slot) => (
-                  <div key={`${dayGroup.dayKey}-${slot.sortMin}`} className="space-y-2">
-                    <div className="flex items-center gap-2">
-                      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-slate-900 border border-slate-700 text-xs font-bold text-white tabular-nums">
-                        <Clock className="w-3.5 h-3.5 text-emerald-400" />
-                        {slot.label}
-                      </span>
-                      <span className="text-[11px] text-slate-500">
-                        {slot.matches.length}{' '}
-                        {slot.matches.length === 1 ? 'partido' : 'en paralelo'}
-                      </span>
-                    </div>
-
-                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-                      {slot.matches.map(renderCompactCard)}
-                    </div>
+        <div
+          className={`grid grid-cols-1 gap-5 ${
+            visibleColumns.length >= 2 ? 'lg:grid-cols-2' : 'max-w-2xl mx-auto'
+          }`}
+        >
+          {visibleColumns.map((col) => {
+            const showFinished = Boolean(showFinishedByCourt[col.id]);
+            return (
+              <div
+                key={col.id}
+                className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden flex flex-col"
+              >
+                {/* Court Column Header */}
+                <div
+                  className={`${col.accent.headerBg} px-4 py-3 flex items-center justify-between gap-2 text-white`}
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <MapPin className="w-4 h-4 shrink-0" />
+                    <h3 className="font-display text-xl tracking-wider uppercase truncate">
+                      {col.name}
+                    </h3>
                   </div>
-                ))}
+                  <span className="text-xs font-bold px-2.5 py-0.5 rounded-full bg-black/20 tabular-nums shrink-0">
+                    {col.finished.length} / {col.total} jugados
+                  </span>
+                </div>
+
+                {/* Court Body */}
+                <div className="p-3.5 sm:p-4 space-y-4 flex-1">
+                  {/* Featured Active / Next Match */}
+                  {col.featured ? (
+                    renderHeroScoreboard(col.featured)
+                  ) : (
+                    <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-6 text-center space-y-1.5">
+                      <CheckCircle2 className="w-7 h-7 text-emerald-400 mx-auto" />
+                      <p className="text-sm font-semibold text-slate-200">
+                        {col.total === 0
+                          ? 'Sin partidos en esta cancha este día'
+                          : '¡Jornada completada en esta cancha!'}
+                      </p>
+                    </div>
+                  )}
+
+                  {/* Upcoming Queue for this Court */}
+                  {col.queue.length > 0 && (
+                    <div className="space-y-2">
+                      <h4 className="text-[11px] font-bold uppercase tracking-wider text-slate-400 px-1">
+                        Próximos en {col.name} ({col.queue.length})
+                      </h4>
+                      <div className="space-y-2">
+                        {col.queue.map((m) => {
+                          const home = m.home_team_id ? teamsMap.get(m.home_team_id) : null;
+                          const away = m.away_team_id ? teamsMap.get(m.away_team_id) : null;
+                          const isBusy = busyMatchId === m.id;
+                          return (
+                            <div
+                              key={m.id}
+                              className="bg-slate-950/70 border border-slate-800 hover:border-slate-700 rounded-xl px-3 py-2.5 flex items-center justify-between gap-2.5 transition-colors"
+                            >
+                              <div className="min-w-0 flex-1 space-y-0.5">
+                                <div className="flex items-center gap-2 text-[11px] text-slate-400">
+                                  <span className="font-bold text-slate-200 tabular-nums">
+                                    {formatTimeLabel(m.scheduled_at)}
+                                  </span>
+                                  <span>·</span>
+                                  <span className="truncate">{formatStageTag(m)}</span>
+                                </div>
+                                <div className="flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-slate-100 truncate">
+                                  <span
+                                    className="w-2 h-2 rounded-full shrink-0"
+                                    style={{ backgroundColor: home?.color || '#475569' }}
+                                  />
+                                  <span className="truncate">{home?.name || 'Por definir'}</span>
+                                  <span className="text-slate-500 text-[10px] font-bold">VS</span>
+                                  <span
+                                    className="w-2 h-2 rounded-full shrink-0"
+                                    style={{ backgroundColor: away?.color || '#475569' }}
+                                  />
+                                  <span className="truncate">{away?.name || 'Por definir'}</span>
+                                </div>
+                              </div>
+
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => handleStartMatch(m)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-amber-600 text-slate-200 hover:text-white text-xs font-bold shrink-0 transition-colors cursor-pointer"
+                              >
+                                <Play className="w-3 h-3" />
+                                Iniciar
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Collapsible Finished Matches for this Court */}
+                  {col.finished.length > 0 && (
+                    <div className="pt-2 border-t border-slate-800">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setShowFinishedByCourt((p) => ({ ...p, [col.id]: !showFinished }))
+                        }
+                        className="w-full flex items-center justify-between text-xs font-semibold text-slate-400 hover:text-slate-200 py-1 cursor-pointer"
+                      >
+                        <span className="inline-flex items-center gap-1.5">
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                          Finalizados en {col.name} ({col.finished.length})
+                        </span>
+                        {showFinished ? (
+                          <ChevronUp className="w-4 h-4" />
+                        ) : (
+                          <ChevronDown className="w-4 h-4" />
+                        )}
+                      </button>
+
+                      {showFinished && (
+                        <div className="mt-2 space-y-2">
+                          {col.finished.map((m) => {
+                            const home = m.home_team_id ? teamsMap.get(m.home_team_id) : null;
+                            const away = m.away_team_id ? teamsMap.get(m.away_team_id) : null;
+                            const hs = m.home_score ?? 0;
+                            const as = m.away_score ?? 0;
+                            const isBusy = busyMatchId === m.id;
+                            return (
+                              <div
+                                key={m.id}
+                                className="bg-slate-950/60 border border-emerald-500/25 rounded-xl px-3 py-2 flex items-center justify-between gap-2"
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <div className="text-[10px] text-slate-500 tabular-nums">
+                                    {formatTimeLabel(m.scheduled_at)} · {formatStageTag(m)}
+                                  </div>
+                                  <div className="flex items-center gap-1.5 text-xs font-semibold truncate">
+                                    <span
+                                      className={
+                                        hs > as ? 'text-emerald-400 font-bold' : 'text-slate-200'
+                                      }
+                                    >
+                                      {home?.name || 'Local'}
+                                    </span>
+                                    <span className="px-1.5 py-0.5 rounded bg-slate-900 text-white font-mono font-bold tabular-nums">
+                                      {hs} - {as}
+                                    </span>
+                                    <span
+                                      className={
+                                        as > hs ? 'text-emerald-400 font-bold' : 'text-slate-200'
+                                      }
+                                    >
+                                      {away?.name || 'Visitante'}
+                                    </span>
+                                  </div>
+                                  {formatPenalties(m) && (
+                                    <div className="text-[10px] font-bold text-amber-300">
+                                      {formatPenalties(m)}
+                                    </div>
+                                  )}
+                                </div>
+
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => handleReopenMatch(m)}
+                                  title="Reabrir para editar marcador"
+                                  className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 shrink-0 cursor-pointer"
+                                >
+                                  <RotateCcw className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>
