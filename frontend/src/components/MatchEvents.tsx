@@ -1,5 +1,5 @@
 import React, { useEffect, useId, useMemo, useState } from 'react';
-import { Minus, Plus, UserPlus, X } from 'lucide-react';
+import { AlertCircle, ArrowRight, Minus, Plus, UserPlus, Users, X } from 'lucide-react';
 import { api } from '../api/client';
 import { Match, MatchEvent, MatchEventType, Player, Team } from '../types';
 import { EVENT_LABELS } from '../utils/matches';
@@ -28,6 +28,8 @@ interface MatchEventsProps {
   players: Player[]; // jugadores inscritos en el torneo
   onChanged: () => Promise<void>;
   onEnsureTeamScore?: (side: 'home' | 'away', minScore: number) => void;
+  onManageRoster?: (team: Team) => void;
+  onGoToTeams?: () => void;
   hideTitle?: boolean;
 }
 
@@ -44,6 +46,8 @@ export const MatchEvents: React.FC<MatchEventsProps> = ({
   players,
   onChanged,
   onEnsureTeamScore,
+  onManageRoster,
+  onGoToTeams,
   hideTitle = false,
 }) => {
   const listId = useId();
@@ -271,7 +275,19 @@ export const MatchEvents: React.FC<MatchEventsProps> = ({
       {rows.length > 0 ? (
         <div className="rounded-xl border border-slate-800 bg-slate-900/60 overflow-hidden">
           <div className="grid grid-cols-[1fr_auto_auto_auto] items-center gap-2 px-2.5 py-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400 border-b border-slate-800 bg-slate-900">
-            <span>Jugador</span>
+            <div className="flex items-center justify-between gap-2 min-w-0">
+              <span>Jugador</span>
+              {onManageRoster && (
+                <button
+                  type="button"
+                  onClick={() => onManageRoster(activeTeam)}
+                  className="inline-flex items-center gap-1 text-[10px] font-semibold normal-case text-emerald-400 hover:text-emerald-300 cursor-pointer shrink-0"
+                >
+                  <Users className="w-3 h-3" />
+                  Editar plantel
+                </button>
+              )}
+            </div>
             <span className="text-center w-[84px]">Goles</span>
             <span className="text-center w-9" title="Tarjeta Amarilla">
               TA
@@ -395,9 +411,41 @@ export const MatchEvents: React.FC<MatchEventsProps> = ({
           </div>
         </div>
       ) : (
-        <div className="rounded-xl border border-dashed border-slate-700 bg-slate-900/40 px-3 py-3 text-center text-xs text-slate-400">
-          <strong>{activeTeam.name}</strong> aún no tiene jugadores inscritos en Equipos. Puedes
-          escribir el nombre abajo para registrar goles o tarjetas.
+        <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3.5 space-y-2.5">
+          <div className="flex items-start gap-2.5">
+            <AlertCircle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+            <div className="text-xs space-y-0.5">
+              <p className="font-bold text-slate-100">
+                Todavía no registras los jugadores de {activeTeam.name}
+              </p>
+              <p className="text-slate-300">
+                Registra primero el plantel para poder marcar los goles y tarjetas de cada jugador
+                con un solo toque.
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 pl-6">
+            {onManageRoster && (
+              <button
+                type="button"
+                onClick={() => onManageRoster(activeTeam)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-sm cursor-pointer"
+              >
+                <Users className="w-3.5 h-3.5" />
+                Registrar jugadores ahora
+              </button>
+            )}
+            {onGoToTeams && (
+              <button
+                type="button"
+                onClick={onGoToTeams}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold cursor-pointer"
+              >
+                Ir a Equipos
+                <ArrowRight className="w-3 h-3" />
+              </button>
+            )}
+          </div>
         </div>
       )}
 

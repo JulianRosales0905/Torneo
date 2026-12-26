@@ -457,6 +457,8 @@ export default function App() {
             events={events}
             players={players}
             eventsEnabled={eventsEnabled}
+            playersEnabled={Boolean(health?.players)}
+            onGoToTeams={() => setTab('teams')}
             onMatchUpdated={handleMatchUpdated}
             onRefresh={refreshAll}
           />

@@ -1,17 +1,22 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertCircle,
+  ArrowRight,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   ClipboardList,
   Clock,
   FileText,
+  HelpCircle,
   MapPin,
   Minus,
   Plus,
   Radio,
   RotateCcw,
   Trophy,
+  Users,
+  X,
 } from 'lucide-react';
 import { api } from '../api/client';
 import { Court, Match, MatchEvent, Player, Team, Tournament } from '../types';
@@ -19,7 +24,10 @@ import { formatHour12h, STAGE_LABELS } from '../utils/formatters';
 import { formatPenalties, isKnockout } from '../utils/matches';
 import { MatchEvents } from './MatchEvents';
 import { PenaltiesDraft, penaltiesDecided, PenaltiesInput } from './PenaltiesInput';
+import { RosterModal } from './RosterModal';
 import { toast } from './Toaster';
+
+const TUTORIAL_STORAGE_KEY = 'torneopro-live-tutorial-dismissed';
 
 interface LiveScoringViewProps {
   tournament: Tournament;
@@ -29,6 +37,8 @@ interface LiveScoringViewProps {
   events: MatchEvent[];
   players: Player[];
   eventsEnabled: boolean;
+  playersEnabled?: boolean;
+  onGoToTeams?: () => void;
   onMatchUpdated: (m: Match) => void;
   onRefresh: () => Promise<void>;
 }
@@ -92,10 +102,28 @@ export const LiveScoringView: React.FC<LiveScoringViewProps> = ({
   events,
   players,
   eventsEnabled,
+  playersEnabled = true,
+  onGoToTeams,
   onMatchUpdated,
   onRefresh,
 }) => {
   const teamsMap = useMemo(() => new Map(teams.map((t) => [t.id, t])), [teams]);
+  const playerCountByTeam = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const p of players) {
+      counts.set(p.team_id, (counts.get(p.team_id) || 0) + 1);
+    }
+    return counts;
+  }, [players]);
+
+  const teamsWithRosterCount = useMemo(
+    () => teams.filter((t) => (playerCountByTeam.get(t.id) || 0) > 0).length,
+    [teams, playerCountByTeam]
+  );
+  const teamsMissingRoster = useMemo(
+    () => teams.filter((t) => (playerCountByTeam.get(t.id) || 0) === 0),
+    [teams, playerCountByTeam]
+  );
 
   const availableDays = useMemo(() => {
     const set = new Set<string>();
@@ -129,6 +157,23 @@ export const LiveScoringView: React.FC<LiveScoringViewProps> = ({
     {}
   );
   const [showFinishedByCourt, setShowFinishedByCourt] = useState<Record<string, boolean>>({});
+  const [rosterTeam, setRosterTeam] = useState<Team | null>(null);
+  const [showTutorial, setShowTutorial] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(TUTORIAL_STORAGE_KEY) !== '1';
+    } catch {
+      return true;
+    }
+  });
+
+  const dismissTutorial = () => {
+    setShowTutorial(false);
+    try {
+      localStorage.setItem(TUTORIAL_STORAGE_KEY, '1');
+    } catch {
+      // ignore storage errors
+    }
+  };
 
   useEffect(() => {
     if (selectedDay !== 'all' && availableDays.length > 0 && !availableDays.includes(selectedDay)) {
@@ -555,6 +600,8 @@ export const LiveScoringView: React.FC<LiveScoringViewProps> = ({
                   players={players}
                   onChanged={onRefresh}
                   onEnsureTeamScore={(side, minScore) => handleEnsureTeamScore(m, side, minScore)}
+                  onManageRoster={playersEnabled ? (t) => setRosterTeam(t) : undefined}
+                  onGoToTeams={onGoToTeams}
                   hideTitle
                 />
               )}
@@ -608,7 +655,15 @@ export const LiveScoringView: React.FC<LiveScoringViewProps> = ({
           </p>
         </div>
 
-        <div className="flex items-center gap-2 text-xs font-semibold">
+        <div className="flex flex-wrap items-center gap-2 text-xs font-semibold">
+          <button
+            type="button"
+            onClick={() => setShowTutorial((v) => !v)}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 cursor-pointer transition-colors"
+          >
+            <HelpCircle className="w-3.5 h-3.5 text-emerald-400" />
+            {showTutorial ? 'Ocultar guía' : 'Guía paso a paso'}
+          </button>
           {liveCount > 0 && (
             <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-500/15 border border-amber-500/30 text-amber-300 tabular-nums">
               <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse" />
@@ -620,6 +675,172 @@ export const LiveScoringView: React.FC<LiveScoringViewProps> = ({
           </span>
         </div>
       </div>
+
+      {/* Interactive Step-by-Step Guide (Tutorial) */}
+      {showTutorial && (
+        <div className="bg-slate-900 border border-emerald-500/35 rounded-2xl p-4 space-y-3 shadow-sm">
+          <div className="flex items-start justify-between gap-3">
+            <div className="space-y-0.5">
+              <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                <HelpCircle className="w-4 h-4 text-emerald-400 shrink-0" />
+                ¿Cómo registrar un partido desde la planilla? (3 pasos)
+              </h3>
+              <p className="text-xs text-slate-400">
+                Sigue este orden para que los goles, tarjetas y la tabla de posiciones queden
+                actualizados al instante.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={dismissTutorial}
+              aria-label="Cerrar guía"
+              className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer shrink-0"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+            {/* Step 1: Register players */}
+            <div
+              className={`rounded-xl border p-3 space-y-2 ${
+                teamsMissingRoster.length > 0 && playersEnabled
+                  ? 'bg-amber-500/10 border-amber-500/40'
+                  : 'bg-slate-950/70 border-slate-800'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-bold text-white">
+                  <span
+                    className={`w-5 h-5 rounded-full text-[11px] font-extrabold flex items-center justify-center ${
+                      teamsMissingRoster.length === 0 && teams.length > 0
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-amber-500 text-slate-950'
+                    }`}
+                  >
+                    1
+                  </span>
+                  Registra los jugadores
+                </span>
+                {teams.length > 0 && (
+                  <span className="text-[10px] font-bold tabular-nums px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">
+                    {teamsWithRosterCount}/{teams.length} equipos
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] text-slate-300 leading-relaxed">
+                {teamsMissingRoster.length > 0 ? (
+                  <>
+                    Faltan jugadores en{' '}
+                    <strong>
+                      {teamsMissingRoster.length}{' '}
+                      {teamsMissingRoster.length === 1 ? 'equipo' : 'equipos'}
+                    </strong>
+                    . Regístralos primero para elegir quién anotó cada gol.
+                  </>
+                ) : (
+                  <>Todos los equipos ya tienen jugadores inscritos. ¡Listo para marcar goles!</>
+                )}
+              </p>
+              {teamsMissingRoster.length > 0 && playersEnabled && (
+                <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setRosterTeam(teamsMissingRoster[0])}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold cursor-pointer"
+                  >
+                    <Users className="w-3 h-3" />
+                    Registrar {teamsMissingRoster[0].name}
+                  </button>
+                  {onGoToTeams && (
+                    <button
+                      type="button"
+                      onClick={onGoToTeams}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-semibold cursor-pointer"
+                    >
+                      Ir a Equipos
+                      <ArrowRight className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Step 2: Score & scorers */}
+            <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3 space-y-1.5">
+              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-white">
+                <span className="w-5 h-5 rounded-full bg-sky-600 text-white text-[11px] font-extrabold flex items-center justify-center">
+                  2
+                </span>
+                Anota marcador y goles
+              </span>
+              <p className="text-[11px] text-slate-300 leading-relaxed">
+                Toca los números grandes para escribir el resultado de la planilla y pulsa{' '}
+                <strong>+</strong> junto a cada jugador que hizo gol o recibió tarjeta{' '}
+                <strong>TA / TR</strong>.
+              </p>
+            </div>
+
+            {/* Step 3: Save & finish */}
+            <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3 space-y-1.5">
+              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-white">
+                <span className="w-5 h-5 rounded-full bg-emerald-600 text-white text-[11px] font-extrabold flex items-center justify-center">
+                  3
+                </span>
+                Guarda y pasa al siguiente
+              </span>
+              <p className="text-[11px] text-slate-300 leading-relaxed">
+                Pulsa <strong>«Guardar Planilla y Finalizar»</strong>. El sistema guarda todo en la
+                base de datos, actualiza la tabla de posiciones y carga el siguiente turno.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={dismissTutorial}
+              className="text-xs font-semibold text-emerald-400 hover:text-emerald-300 cursor-pointer"
+            >
+              Entendido, ocultar guía
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Compact Persistent Reminder if Tutorial is Closed and Teams Still Miss Players */}
+      {!showTutorial && playersEnabled && teamsMissingRoster.length > 0 && (
+        <div className="bg-amber-500/10 border border-amber-500/35 rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span className="inline-flex items-center gap-2 text-slate-200">
+            <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" />
+            <span>
+              <strong>{teamsMissingRoster.length}</strong>{' '}
+              {teamsMissingRoster.length === 1 ? 'equipo aún no tiene' : 'equipos aún no tienen'}{' '}
+              jugadores registrados para asignar goles.
+            </span>
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setRosterTeam(teamsMissingRoster[0])}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold cursor-pointer"
+            >
+              <Users className="w-3.5 h-3.5" />
+              Registrar {teamsMissingRoster[0].name}
+            </button>
+            {onGoToTeams && (
+              <button
+                type="button"
+                onClick={onGoToTeams}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold cursor-pointer"
+              >
+                Ver Equipos
+                <ArrowRight className="w-3 h-3" />
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Day Tabs + Mobile Court Quick Switcher */}
       <div className="bg-slate-900 border border-slate-800 rounded-2xl p-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
@@ -875,6 +1096,14 @@ export const LiveScoringView: React.FC<LiveScoringViewProps> = ({
             );
           })}
         </div>
+      )}
+      {rosterTeam && (
+        <RosterModal
+          team={rosterTeam}
+          players={players}
+          onClose={() => setRosterTeam(null)}
+          onSaved={onRefresh}
+        />
       )}
     </div>
   );
