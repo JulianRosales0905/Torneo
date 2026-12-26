@@ -13,7 +13,8 @@ import {
   Tournament,
 } from '../types';
 
-const API_BASE = import.meta.env.VITE_API_URL || '/api';
+const API_BASE =
+  import.meta.env.VITE_API_URL || 'https://torneo-npcr.onrender.com/api';
 
 export class ApiError extends Error {
   status: number;

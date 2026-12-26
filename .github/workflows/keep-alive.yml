@@ -1,0 +1,15 @@
+name: Keep Backend & Supabase Alive
+
+on:
+  schedule:
+    # Ejecuta cada 14 minutos para evitar que Render y Supabase se duerman
+    - cron: '*/14 * * * *'
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping TorneoPro Backend & Supabase DB
+        run: |
+          curl -fsS --max-time 60 "https://torneo-npcr.onrender.com/api/ping" || echo "Ping falló (el servicio podría estar despertando)"

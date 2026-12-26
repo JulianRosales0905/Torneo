@@ -2,6 +2,7 @@ import cors from 'cors';
 import express, { NextFunction, Request, Response } from 'express';
 import { env } from './config/env';
 import { repo } from './db';
+import { pingDatabase, startKeepAlive } from './services/keepAliveService';
 import courtsRouter from './routes/courts';
 import eventsRouter from './routes/events';
 import matchesRouter from './routes/matches';
@@ -25,6 +26,18 @@ app.get('/api/health', async (_req, res) => {
   });
 });
 
+// Endpoint de Keep-Alive que verifica y mantiene activa la conexión con Supabase PostgreSQL
+app.get('/api/ping', async (_req, res) => {
+  const db = await pingDatabase();
+  res.status(db.ok ? 200 : 503).json({
+    ok: db.ok,
+    storage: repo.mode,
+    dbLatencyMs: db.latencyMs,
+    ...(db.error ? { error: db.error } : {}),
+    timestamp: new Date().toISOString(),
+  });
+});
+
 app.use('/api/tournaments', tournamentsRouter);
 app.use('/api/courts', courtsRouter);
 app.use('/api/teams', teamsRouter);
@@ -38,6 +51,15 @@ app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
   res.status(500).json({ error: err.message || 'Error interno del servidor' });
 });
 
+// Protección global para que errores inesperados no tumben el servidor en producción
+process.on('uncaughtException', (err) => {
+  console.error('[UncaughtException]', err);
+});
+
+process.on('unhandledRejection', (reason) => {
+  console.error('[UnhandledRejection]', reason);
+});
+
 app.listen(env.port, () => {
   console.log(`==================================================`);
   console.log(`  TorneoPro API escuchando en http://localhost:${env.port}`);
@@ -49,4 +71,5 @@ app.listen(env.port, () => {
     }`
   );
   console.log(`==================================================`);
+  startKeepAlive();
 });
