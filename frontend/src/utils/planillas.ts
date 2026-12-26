@@ -1,6 +1,40 @@
 import type { jsPDF } from 'jspdf';
+import logoLeftUrl from '../assets/logo-left.png';
+import logoRightUrl from '../assets/logo-right.png';
 import { Court, Match, Player, Team, Tournament } from '../types';
 import { formatHour12h, STAGE_LABELS } from './formatters';
+
+interface LoadedLogos {
+  left: string | null;
+  right: string | null;
+}
+
+let cachedLogos: LoadedLogos | null = null;
+
+async function fetchAsDataUrl(url: string): Promise<string | null> {
+  try {
+    const res = await fetch(url);
+    const blob = await res.blob();
+    return await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onloadend = () => resolve(String(reader.result));
+      reader.onerror = reject;
+      reader.readAsDataURL(blob);
+    });
+  } catch {
+    return null;
+  }
+}
+
+async function getOfficialLogos(): Promise<LoadedLogos> {
+  if (cachedLogos) return cachedLogos;
+  const [left, right] = await Promise.all([
+    fetchAsDataUrl(logoLeftUrl),
+    fetchAsDataUrl(logoRightUrl),
+  ]);
+  cachedLogos = { left, right };
+  return cachedLogos;
+}
 
 export interface PlanillaPage {
   /** Para Planilla de Inscripción (roster): equipo a inscribir */
@@ -132,7 +166,8 @@ function drawEmblem(doc: jsPDF, cx: number, cy: number, variant: 'left' | 'right
 function drawOfficialChrome(
   doc: jsPDF,
   ribbonTitle: string,
-  footerLabel: string
+  footerLabel: string,
+  logos: LoadedLogos
 ) {
   // 1. Barra superior tricolor (Navy -> Blue -> Green) con línea dorada
   doc.setFillColor(...NAVY);
@@ -144,9 +179,17 @@ function drawOfficialChrome(
   doc.setFillColor(...GOLD);
   doc.rect(106, 4.5, 104, 1.0, 'F');
 
-  // 2. Escudos laterales
-  drawEmblem(doc, 26, 23, 'left');
-  drawEmblem(doc, 184, 23, 'right');
+  // 2. Logos oficiales originales (con fallback vectorial si falla la carga)
+  if (logos.left) {
+    doc.addImage(logos.left, 'PNG', 10, 7.5, 31, 32);
+  } else {
+    drawEmblem(doc, 26, 23, 'left');
+  }
+  if (logos.right) {
+    doc.addImage(logos.right, 'PNG', 169, 7.5, 30, 31);
+  } else {
+    drawEmblem(doc, 184, 23, 'right');
+  }
 
   // 3. Título central oficial
   doc.setFont('helvetica', 'bold').setTextColor(...DARK_TEXT).setFontSize(15.5);
@@ -322,9 +365,10 @@ function drawMatchSheet(
   doc: jsPDF,
   tournament: Tournament,
   page: PlanillaPage,
-  allPlayers: Player[]
+  allPlayers: Player[],
+  logos: LoadedLogos
 ) {
-  drawOfficialChrome(doc, 'PLANILLA DE JUEGO', 'PLANILLA OFICIAL DE JUEGO');
+  drawOfficialChrome(doc, 'PLANILLA DE JUEGO', 'PLANILLA OFICIAL DE JUEGO', logos);
 
   const { match, court, matchNumber } = page;
   const homeTeam = page.homeTeam !== undefined ? page.homeTeam : page.team || null;
@@ -414,9 +458,10 @@ function drawMatchSheet(
 function drawRosterSheet(
   doc: jsPDF,
   page: PlanillaPage,
-  roster: Player[]
+  roster: Player[],
+  logos: LoadedLogos
 ) {
-  drawOfficialChrome(doc, 'PLANILLA DE INSCRIPCIÓN', 'PLANILLA OFICIAL DE INSCRIPCIÓN');
+  drawOfficialChrome(doc, 'PLANILLA DE INSCRIPCIÓN', 'PLANILLA OFICIAL DE INSCRIPCIÓN', logos);
 
   const { team } = page;
 
@@ -584,17 +629,17 @@ export async function buildPlanillasPdf(
   pages: PlanillaPage[],
   players: Player[]
 ): Promise<jsPDF> {
-  const { jsPDF } = await import('jspdf');
+  const [{ jsPDF }, logos] = await Promise.all([import('jspdf'), getOfficialLogos()]);
   const doc = new jsPDF({ unit: 'mm', format: 'a4' });
   pages.forEach((page, i) => {
     if (i > 0) doc.addPage();
     if (kind === 'match') {
-      drawMatchSheet(doc, tournament, page, players);
+      drawMatchSheet(doc, tournament, page, players, logos);
     } else {
       const roster = page.team
         ? sortRoster(players.filter((p) => p.team_id === page.team?.id))
         : [];
-      drawRosterSheet(doc, page, roster);
+      drawRosterSheet(doc, page, roster, logos);
     }
   });
   return doc;
