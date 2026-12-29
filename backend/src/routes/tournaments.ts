@@ -43,6 +43,17 @@ const generateFixtureSchema = z.object({
   clearExisting: z.boolean().optional().default(false),
   useAi: z.boolean().optional().default(false),
   aiInstructions: z.string().optional().default(''),
+  customPairings: z
+    .array(
+      z.object({
+        home_team_id: z.string().nullable(),
+        away_team_id: z.string().nullable(),
+        stage: z.enum(['round_of_16', 'quarterfinal', 'semifinal', 'final']),
+        bracket_slot: z.number().int().min(1).max(16),
+      })
+    )
+    .max(8)
+    .optional(),
 });
 
 const advanceKnockoutSchema = z.object({

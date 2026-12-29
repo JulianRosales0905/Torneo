@@ -81,6 +81,12 @@ export const api = {
       clearExisting?: boolean;
       useAi?: boolean;
       aiInstructions?: string;
+      customPairings?: Array<{
+        home_team_id: string | null;
+        away_team_id: string | null;
+        stage: 'round_of_16' | 'quarterfinal' | 'semifinal' | 'final';
+        bracket_slot: number;
+      }>;
     }
   ) =>
     request<{

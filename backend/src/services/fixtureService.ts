@@ -13,6 +13,12 @@ export interface GenerateFixtureOptions {
   nightStartHour?: number; // hour (0-23) considered "night", default 18
   qualifiersPerGroup?: number; // for playoffs_from_groups (default 2)
   clearExisting?: boolean;
+  customPairings?: Array<{
+    home_team_id: string | null;
+    away_team_id: string | null;
+    stage: MatchStage;
+    bracket_slot: number;
+  }>;
 }
 
 /** La llave empieza como máximo en octavos: más de 16 equipos dejaría fuera a alguno. */
@@ -474,6 +480,16 @@ export function buildFixtureMatches(
   } else if (options.mode === 'knockout') {
     pairings = generateKnockoutPairings(teams.map((t) => t.id), 1);
   } else if (options.mode === 'playoffs_from_groups') {
+    if (options.customPairings && options.customPairings.length > 0) {
+      pairings = options.customPairings.map((cp, idx) => ({
+        home_team_id: cp.home_team_id || null,
+        away_team_id: cp.away_team_id || null,
+        stage: cp.stage,
+        group_name: null,
+        round_number: 1,
+        bracket_slot: cp.bracket_slot || idx + 1,
+      }));
+    } else {
     const qualifiersPerGroup = Math.max(1, options.qualifiersPerGroup ?? 2);
     const groupNames = Object.keys(standingsByGroup || {}).sort();
     const qualifiedIds: string[] = [];
@@ -599,6 +615,7 @@ export function buildFixtureMatches(
           [p.away_team_id, other.away_team_id] = [other.away_team_id, p.away_team_id];
         }
       }
+    }
     }
   }
 

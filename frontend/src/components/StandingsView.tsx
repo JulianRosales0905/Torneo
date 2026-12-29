@@ -5,6 +5,7 @@ import { Court, Match, MatchStage, StandingRow, StandingsResponse, Team, Tournam
 import { isKnockout, suggestAfterRound, suggestNextRoundDate } from '../utils/matches';
 import { downloadStandingsCsv, shareStandings } from '../utils/shareStandings';
 import { KnockoutBracket } from './KnockoutBracket';
+import { CustomPlayoffPairing, PlayoffsBuilderModal } from './PlayoffsBuilderModal';
 import { ScheduleRoundModal } from './ScheduleRoundModal';
 import { toast } from './Toaster';
 
@@ -266,7 +267,11 @@ export const StandingsView: React.FC<StandingsViewProps> = ({
     }
   };
 
-  const handleGeneratePlayoffs = async (date: string, hour: number) => {
+  const handleGeneratePlayoffs = async (
+    date: string,
+    hour: number,
+    customPairings?: CustomPlayoffPairing[]
+  ) => {
     setError(null);
     setGeneratingPlayoffs(true);
     try {
@@ -278,6 +283,7 @@ export const StandingsView: React.FC<StandingsViewProps> = ({
         dayEndHour: Math.max(22, hour),
         nightStartHour: 18,
         clearExisting: true,
+        customPairings,
       });
       setRoundModal(null);
       toast('Llaves generadas');
@@ -444,22 +450,39 @@ export const StandingsView: React.FC<StandingsViewProps> = ({
         />
       )}
 
-      {roundModal && (
-        <ScheduleRoundModal
-          title={roundModal === 'playoffs' ? 'Generar llaves' : 'Crear siguiente ronda'}
+      {roundModal === 'playoffs' && (
+        <PlayoffsBuilderModal
+          tournament={tournament}
+          teams={teams}
+          standings={standings}
           defaultDate={suggestion.date}
           defaultHour={suggestion.hour}
-          offerThirdPlace={roundModal === 'advance' && latestStage === 'semifinal'}
-          busy={advancing || generatingPlayoffs}
+          busy={generatingPlayoffs}
+          error={error}
+          onClose={() => {
+            setRoundModal(null);
+            setError(null);
+          }}
+          onConfirm={({ date, hour, customPairings }) =>
+            handleGeneratePlayoffs(date, hour, customPairings)
+          }
+        />
+      )}
+
+      {roundModal === 'advance' && (
+        <ScheduleRoundModal
+          title="Crear siguiente ronda"
+          defaultDate={suggestion.date}
+          defaultHour={suggestion.hour}
+          offerThirdPlace={latestStage === 'semifinal'}
+          busy={advancing}
           error={error}
           onClose={() => {
             setRoundModal(null);
             setError(null);
           }}
           onConfirm={({ date, hour, thirdPlace }) =>
-            roundModal === 'playoffs'
-              ? handleGeneratePlayoffs(date, hour)
-              : handleAdvanceKnockout(date, hour, thirdPlace)
+            handleAdvanceKnockout(date, hour, thirdPlace)
           }
         />
       )}
