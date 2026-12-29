@@ -208,7 +208,9 @@ export const KnockoutBracket: React.FC<KnockoutBracketProps> = ({
   const sf = byStage('semifinal');
   const fin = byStage('final');
 
-  const groupKeys = Object.keys(standings.byGroup);
+  const groupKeys = Object.keys(standings.byGroup)
+    .filter((k) => k !== 'Sin Grupo')
+    .sort();
   const hasRealKnockout = koMatches.length > 0;
   const hasFinal = fin.length > 0;
 
@@ -340,10 +342,31 @@ export const KnockoutBracket: React.FC<KnockoutBracketProps> = ({
         )
       : projectedSfRight;
 
-  // Build 16-team layout (4 R16 left, 4 R16 right)
-  const r16Nodes = Array.from({ length: 8 }, (_, i) =>
-    matchToNodes(r16[i], teamsMap, `Eq. ${i * 2 + 1}`, `Eq. ${i * 2 + 2}`)
-  );
+  // Build 16-team layout (4 R16 left: A vs D, 4 R16 right: B vs C)
+  const projectedR16Pairs: [number, number, number, number, string, string][] = [
+    // Grupo A (0) vs Grupo D (3)
+    [0, 0, 3, 3, '1° Grupo A', '4° Grupo D'],
+    [0, 1, 3, 2, '2° Grupo A', '3° Grupo D'],
+    [0, 2, 3, 1, '3° Grupo A', '2° Grupo D'],
+    [0, 3, 3, 0, '4° Grupo A', '1° Grupo D'],
+    // Grupo B (1) vs Grupo C (2)
+    [1, 0, 2, 3, '1° Grupo B', '4° Grupo C'],
+    [1, 1, 2, 2, '2° Grupo B', '3° Grupo C'],
+    [1, 2, 2, 1, '3° Grupo B', '2° Grupo C'],
+    [1, 3, 2, 0, '4° Grupo B', '1° Grupo C'],
+  ];
+
+  const r16Nodes = Array.from({ length: 8 }, (_, i) => {
+    if (!hasRealKnockout && groupKeys.length === 4 && bracketSize === 16) {
+      const [gHome, rHome, gAway, rAway, fHome, fAway] = projectedR16Pairs[i];
+      return {
+        home: getProjected(gHome, rHome, fHome),
+        away: getProjected(gAway, rAway, fAway),
+        winner: null as Team | null,
+      };
+    }
+    return matchToNodes(r16[i], teamsMap, `Eq. ${i * 2 + 1}`, `Eq. ${i * 2 + 2}`);
+  });
 
   return (
     <div

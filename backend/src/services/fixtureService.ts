@@ -478,7 +478,35 @@ export function buildFixtureMatches(
     const groupNames = Object.keys(standingsByGroup || {}).sort();
     const qualifiedIds: string[] = [];
 
-    if ([2, 4, 8].includes(groupNames.length) && qualifiersPerGroup === 2) {
+    if (groupNames.length === 4 && qualifiersPerGroup >= 4) {
+      // 4 grupos donde clasifican TODOS (16 equipos -> Octavos de Final):
+      // Lado izquierdo: Grupo A vs Grupo D (1°A vs 4°D, 2°A vs 3°D, 3°A vs 2°D, 4°A vs 1°D)
+      // Lado derecho:   Grupo B vs Grupo C (1°B vs 4°C, 2°B vs 3°C, 3°B vs 2°C, 4°B vs 1°C)
+      const row = (g: number, rank: number) => standingsByGroup![groupNames[g]]?.[rank];
+      const crossings: [StandingRow | undefined, StandingRow | undefined][] = [
+        // Grupo A (0) vs Grupo D (3)
+        [row(0, 0), row(3, 3)],
+        [row(0, 1), row(3, 2)],
+        [row(0, 2), row(3, 1)],
+        [row(0, 3), row(3, 0)],
+        // Grupo B (1) vs Grupo C (2)
+        [row(1, 0), row(2, 3)],
+        [row(1, 1), row(2, 2)],
+        [row(1, 2), row(2, 1)],
+        [row(1, 3), row(2, 0)],
+      ];
+      crossings.forEach(([home, away], idx) => {
+        if (!home && !away) return;
+        pairings.push({
+          home_team_id: home?.team_id || null,
+          away_team_id: away?.team_id || null,
+          stage: 'round_of_16',
+          group_name: null,
+          round_number: 1,
+          bracket_slot: idx + 1,
+        });
+      });
+    } else if ([2, 4, 8].includes(groupNames.length) && qualifiersPerGroup === 2) {
       // Cruce clásico: 1A-2B, 1C-2D... en un lado de la llave y 1B-2A, 1D-2C... en el
       // otro, para que dos equipos del mismo grupo solo se reencuentren en la final.
       const row = (g: number, rank: number) => standingsByGroup![groupNames[g]]?.[rank];

@@ -184,19 +184,41 @@ export interface TeamPaymentSummary {
   payments: TeamPayment[];
 }
 
+export interface TournamentExpense {
+  id: string;
+  tournament_id: string;
+  description: string;
+  category: string;
+  amount: number;
+  payment_method: string;
+  spent_at: string;
+  notes: string;
+  created_at: string;
+}
+
 export interface PaymentsSummaryResponse {
   tournament_id: string;
   default_fee: number;
+  expenses_enabled?: boolean;
   totals: {
     total_expected: number;
     total_collected: number;
     total_pending: number;
+    collected_cash?: number;
+    collected_transfer?: number;
+    total_expenses?: number;
+    expenses_cash?: number;
+    expenses_transfer?: number;
+    net_cash?: number;
+    net_transfer?: number;
+    net_total?: number;
     paid_count: number;
     partial_count: number;
     pending_count: number;
     teams_count: number;
   };
   teams: TeamPaymentSummary[];
+  expenses?: TournamentExpense[];
 }
 
 export interface CourtBlackout {

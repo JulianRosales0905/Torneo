@@ -11,6 +11,7 @@ import {
   Team,
   TeamPayment,
   Tournament,
+  TournamentExpense,
 } from '../types';
 
 const API_BASE =
@@ -191,4 +192,21 @@ export const api = {
   }) => request<TeamPayment>('/payments', { method: 'POST', body: JSON.stringify(body) }),
   deletePayment: (id: string) =>
     request<void>(`/payments/${id}`, { method: 'DELETE' }),
+
+  // Expenses (gastos del campeonato)
+  createExpense: (body: {
+    tournament_id: string;
+    description: string;
+    category?: string;
+    amount: number;
+    payment_method: string;
+    spent_at?: string;
+    notes?: string;
+  }) =>
+    request<TournamentExpense>('/payments/expenses', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  deleteExpense: (id: string) =>
+    request<void>(`/payments/expenses/${id}`, { method: 'DELETE' }),
 };

@@ -7,6 +7,7 @@ import {
   CreateMatchInput,
   CreateTeamInput,
   CreateTeamPaymentInput,
+  CreateTournamentExpenseInput,
   CreateTournamentInput,
   Match,
   MatchEvent,
@@ -15,6 +16,7 @@ import {
   Team,
   TeamPayment,
   Tournament,
+  TournamentExpense,
   UpdateCourtInput,
   UpdateMatchInput,
   UpdateTeamInput,
@@ -71,6 +73,12 @@ export interface TournamentRepository {
   listPayments(filters?: { tournamentId?: string; teamId?: string }): Promise<TeamPayment[]>;
   createPayment(input: CreateTeamPaymentInput): Promise<TeamPayment>;
   deletePayment(id: string): Promise<boolean>;
+
+  // Expenses (gastos del campeonato)
+  supportsExpenses(): Promise<boolean>;
+  listExpenses(tournamentId: string): Promise<TournamentExpense[]>;
+  createExpense(input: CreateTournamentExpenseInput): Promise<TournamentExpense>;
+  deleteExpense(id: string): Promise<boolean>;
 
   // Court Blackouts
   listCourtBlackouts(courtId?: string): Promise<CourtBlackout[]>;

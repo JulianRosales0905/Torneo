@@ -176,6 +176,20 @@ export interface TeamPaymentSummary {
 
 export type CreateTeamPaymentInput = Omit<TeamPayment, 'id' | 'created_at'>;
 
+export interface TournamentExpense {
+  id: string;
+  tournament_id: string;
+  description: string;
+  category: string;
+  amount: number;
+  payment_method: string;
+  spent_at: string;
+  notes: string;
+  created_at: string;
+}
+
+export type CreateTournamentExpenseInput = Omit<TournamentExpense, 'id' | 'created_at'>;
+
 export interface CourtBlackout {
   id: string;
   court_id: string | null; // null = todas las canchas

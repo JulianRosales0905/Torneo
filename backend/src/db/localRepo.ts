@@ -10,6 +10,7 @@ import {
   CreateMatchInput,
   CreateTeamInput,
   CreateTeamPaymentInput,
+  CreateTournamentExpenseInput,
   CreateTournamentInput,
   Match,
   MatchEvent,
@@ -18,6 +19,7 @@ import {
   Team,
   TeamPayment,
   Tournament,
+  TournamentExpense,
   UpdateCourtInput,
   UpdateMatchInput,
   UpdateTeamInput,
@@ -31,6 +33,7 @@ interface LocalDatabase {
   teams: Team[];
   matches: Match[];
   payments: TeamPayment[];
+  expenses: TournamentExpense[];
   court_blackouts: CourtBlackout[];
   match_events: MatchEvent[];
   players: Player[];
@@ -301,6 +304,7 @@ function buildSeedData(): LocalDatabase {
     teams,
     matches,
     payments: [],
+    expenses: [],
     court_blackouts: [],
     match_events: [],
     players: [],
@@ -326,6 +330,7 @@ export class LocalRepository implements TournamentRepository {
           teams: parsed.teams || [],
           matches: parsed.matches || [],
           payments: parsed.payments || [],
+          expenses: parsed.expenses || [],
           court_blackouts: parsed.court_blackouts || [],
           match_events: parsed.match_events || [],
           players: parsed.players || [],
@@ -665,6 +670,38 @@ export class LocalRepository implements TournamentRepository {
     const before = this.db.payments.length;
     this.db.payments = this.db.payments.filter((p) => p.id !== id);
     if (this.db.payments.length === before) return false;
+    this.persist();
+    return true;
+  }
+
+  // ---- Expenses ----
+  async supportsExpenses(): Promise<boolean> {
+    return true;
+  }
+
+  async listExpenses(tournamentId: string): Promise<TournamentExpense[]> {
+    const list = (this.db.expenses || []).filter((e) => e.tournament_id === tournamentId);
+    return list.sort((a, b) => b.spent_at.localeCompare(a.spent_at));
+  }
+
+  async createExpense(input: CreateTournamentExpenseInput): Promise<TournamentExpense> {
+    if (!this.db.expenses) this.db.expenses = [];
+    const record: TournamentExpense = {
+      ...input,
+      id: crypto.randomUUID(),
+      amount: Number(input.amount),
+      created_at: new Date().toISOString(),
+    };
+    this.db.expenses.push(record);
+    this.persist();
+    return record;
+  }
+
+  async deleteExpense(id: string): Promise<boolean> {
+    if (!this.db.expenses) return false;
+    const before = this.db.expenses.length;
+    this.db.expenses = this.db.expenses.filter((e) => e.id !== id);
+    if (this.db.expenses.length === before) return false;
     this.persist();
     return true;
   }

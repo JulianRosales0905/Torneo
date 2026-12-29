@@ -8,6 +8,7 @@ import {
   CreateMatchInput,
   CreateTeamInput,
   CreateTeamPaymentInput,
+  CreateTournamentExpenseInput,
   CreateTournamentInput,
   Match,
   MatchEvent,
@@ -16,6 +17,7 @@ import {
   Team,
   TeamPayment,
   Tournament,
+  TournamentExpense,
   UpdateCourtInput,
   UpdateMatchInput,
   UpdateTeamInput,
@@ -28,6 +30,7 @@ export class SupabaseRepository implements TournamentRepository {
   private client: SupabaseClient;
   private eventsSupported = false;
   private playersSupported = false;
+  private expensesSupported = false;
 
   constructor(url: string, serviceRoleKey: string) {
     this.client = createClient(url, serviceRoleKey, {
@@ -394,6 +397,49 @@ export class SupabaseRepository implements TournamentRepository {
   async deletePayment(id: string): Promise<boolean> {
     const { error, count } = await this.client
       .from('team_payments')
+      .delete({ count: 'exact' })
+      .eq('id', id);
+    if (error) throw new Error(error.message);
+    return (count || 0) > 0;
+  }
+
+  // ---- Expenses ----
+  async supportsExpenses(): Promise<boolean> {
+    if (this.expensesSupported) return true;
+    const { error } = await this.client.from('tournament_expenses').select('id').limit(1);
+    this.expensesSupported = !error;
+    return this.expensesSupported;
+  }
+
+  async listExpenses(tournamentId: string): Promise<TournamentExpense[]> {
+    const supported = await this.supportsExpenses();
+    if (!supported) return [];
+    const { data, error } = await this.client
+      .from('tournament_expenses')
+      .select('*')
+      .eq('tournament_id', tournamentId)
+      .order('spent_at', { ascending: false });
+    if (error) throw new Error(error.message);
+    return ((data || []) as TournamentExpense[]).map((e) => ({
+      ...e,
+      amount: Number(e.amount),
+    }));
+  }
+
+  async createExpense(input: CreateTournamentExpenseInput): Promise<TournamentExpense> {
+    const { data, error } = await this.client
+      .from('tournament_expenses')
+      .insert(input)
+      .select('*')
+      .single();
+    if (error) throw new Error(error.message);
+    const row = data as TournamentExpense;
+    return { ...row, amount: Number(row.amount) };
+  }
+
+  async deleteExpense(id: string): Promise<boolean> {
+    const { error, count } = await this.client
+      .from('tournament_expenses')
       .delete({ count: 'exact' })
       .eq('id', id);
     if (error) throw new Error(error.message);
