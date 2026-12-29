@@ -8,6 +8,7 @@ import {
   Download,
   Edit3,
   FileText,
+  Layers,
   List,
   Lock,
   MapPin,
@@ -109,7 +110,7 @@ export const MatchesView: React.FC<MatchesViewProps> = ({
   eventsEnabled,
   onRefresh,
 }) => {
-  const [viewMode, setViewMode] = useState<'calendar' | 'list'>('calendar');
+  const [viewMode, setViewMode] = useState<'calendar' | 'groups' | 'list'>('calendar');
   const [filterCourt, setFilterCourt] = useState<string>('all');
   const [filterStatus, setFilterStatus] = useState<string>('all');
   const [filterStage, setFilterStage] = useState<string>('all');
@@ -506,7 +507,7 @@ export const MatchesView: React.FC<MatchesViewProps> = ({
 
       {/* Filters & View Switcher */}
       <div className="grid grid-cols-1 sm:flex sm:flex-wrap items-center gap-2.5 sm:gap-3 bg-slate-900 border border-slate-800 rounded-2xl p-3 sm:p-3.5">
-        {/* Calendar vs List toggle */}
+        {/* Calendar vs Groups vs List toggle */}
         <div className="inline-flex w-full sm:w-auto rounded-xl bg-slate-950 border border-slate-800 p-0.5">
           <button
             onClick={() => setViewMode('calendar')}
@@ -518,6 +519,17 @@ export const MatchesView: React.FC<MatchesViewProps> = ({
           >
             <CalendarDays className="w-3.5 h-3.5" />
             Calendario
+          </button>
+          <button
+            onClick={() => setViewMode('groups')}
+            className={`flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+              viewMode === 'groups'
+                ? 'bg-emerald-600 text-white'
+                : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            <Layers className="w-3.5 h-3.5" />
+            Por Grupos
           </button>
           <button
             onClick={() => setViewMode('list')}
@@ -791,6 +803,136 @@ export const MatchesView: React.FC<MatchesViewProps> = ({
               </div>
             );
           })}
+        </div>
+      ) : viewMode === 'groups' ? (
+        /* ==================== MATCHES BY GROUP VIEW ==================== */
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+          {Array.from(
+            filteredMatches.reduce((acc, m) => {
+              const key =
+                m.stage === 'group' && m.group_name
+                  ? m.group_name
+                  : STAGE_LABELS[m.stage] || 'Otros';
+              const list = acc.get(key) || [];
+              list.push(m);
+              acc.set(key, list);
+              return acc;
+            }, new Map<string, Match[]>())
+          )
+            .sort(([a], [b]) => a.localeCompare(b))
+            .map(([groupLabel, groupItems]) => {
+              const doneCount = groupItems.filter((m) => m.status === 'finished').length;
+              return (
+                <div
+                  key={groupLabel}
+                  className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden flex flex-col"
+                >
+                  <div className="bg-emerald-600 px-4 py-3 flex items-center justify-between text-white">
+                    <h3 className="font-display text-xl tracking-wider uppercase flex items-center gap-2">
+                      <Layers className="w-4 h-4" />
+                      {groupLabel}
+                    </h3>
+                    <span className="text-xs font-bold px-2.5 py-0.5 rounded-full bg-black/20 tabular-nums">
+                      {doneCount} / {groupItems.length} jugados
+                    </span>
+                  </div>
+
+                  <div className="p-3.5 space-y-2">
+                    {groupItems.map((m) => {
+                      const home = m.home_team_id ? teamsMap.get(m.home_team_id) : null;
+                      const away = m.away_team_id ? teamsMap.get(m.away_team_id) : null;
+                      const court = m.court_id ? courtsMap.get(m.court_id) : null;
+                      const isFinished = m.status === 'finished';
+                      const hs = m.home_score ?? 0;
+                      const as = m.away_score ?? 0;
+                      const { time } = formatTimeOnly(m.scheduled_at);
+                      const { dayMonth } = formatDayHeader(getLocalDateKey(m.scheduled_at));
+
+                      return (
+                        <div
+                          key={m.id}
+                          className={`rounded-xl border px-3 py-2.5 flex items-center justify-between gap-2 ${
+                            isFinished
+                              ? 'bg-slate-950/75 border-emerald-500/25'
+                              : 'bg-slate-950/50 border-slate-800'
+                          }`}
+                        >
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <div className="flex items-center gap-1.5 text-xs sm:text-sm font-semibold flex-wrap">
+                              {isFinished && (
+                                <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                              )}
+                              <span
+                                className="w-2 h-2 rounded-full shrink-0"
+                                style={{ backgroundColor: home?.color || '#475569' }}
+                              />
+                              <span
+                                className={`truncate ${
+                                  isFinished && hs > as
+                                    ? 'text-emerald-400 font-bold'
+                                    : 'text-slate-100'
+                                }`}
+                              >
+                                {home?.name || 'Por definir'}
+                              </span>
+                              <span className="text-[10px] font-bold text-slate-500">VS</span>
+                              <span
+                                className="w-2 h-2 rounded-full shrink-0"
+                                style={{ backgroundColor: away?.color || '#475569' }}
+                              />
+                              <span
+                                className={`truncate ${
+                                  isFinished && as > hs
+                                    ? 'text-emerald-400 font-bold'
+                                    : 'text-slate-100'
+                                }`}
+                              >
+                                {away?.name || 'Por definir'}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-2 text-[11px] text-slate-400">
+                              <span className="tabular-nums">
+                                {dayMonth} · {time}
+                              </span>
+                              {court && (
+                                <span className="inline-flex items-center gap-0.5">
+                                  <MapPin className="w-3 h-3 text-slate-500" />
+                                  {court.name}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {isFinished ? (
+                              <span className="px-2 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 font-mono text-xs font-extrabold tabular-nums">
+                                {hs} - {as}
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => openScoreModal(m)}
+                                className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-emerald-600 text-slate-200 hover:text-white text-[11px] font-bold cursor-pointer"
+                              >
+                                Marcador
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => openEditMatch(m)}
+                              title="Editar partido"
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })}
         </div>
       ) : (
         /* ==================== CLASSIC LIST VIEW (BY ROUND/STAGE) ==================== */

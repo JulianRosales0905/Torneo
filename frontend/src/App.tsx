@@ -439,7 +439,13 @@ export default function App() {
             eventsEnabled={eventsEnabled}
           />
         ) : tab === 'groups' && selectedTournament.format === 'groups_playoffs' ? (
-          <GroupsView tournament={selectedTournament} teams={teams} onRefresh={refreshAll} />
+          <GroupsView
+            tournament={selectedTournament}
+            teams={teams}
+            matches={matches}
+            courts={courts}
+            onRefresh={refreshAll}
+          />
         ) : tab === 'payments' ? (
           <PaymentsView
             key={selectedTournament.id}

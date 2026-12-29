@@ -1,15 +1,50 @@
 import React, { useMemo, useState } from 'react';
-import { Layers, RotateCcw, Shuffle, Trophy, Users, X } from 'lucide-react';
+import {
+  CalendarDays,
+  CheckCircle2,
+  Clock,
+  Layers,
+  MapPin,
+  RotateCcw,
+  Shuffle,
+  Swords,
+  Trophy,
+  Users,
+  X,
+} from 'lucide-react';
 import { api } from '../api/client';
-import { Team, Tournament } from '../types';
+import { Court, Match, Team, Tournament } from '../types';
+import { formatHour12h } from '../utils/formatters';
 
 interface GroupsViewProps {
   tournament: Tournament;
   teams: Team[];
+  matches: Match[];
+  courts: Court[];
   onRefresh: () => Promise<void>;
 }
 
-export const GroupsView: React.FC<GroupsViewProps> = ({ tournament, teams, onRefresh }) => {
+function formatShortDayTime(iso: string | null): string {
+  if (!iso) return 'Por programar';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return 'Por programar';
+  const w = d.toLocaleDateString('es-ES', { weekday: 'short' });
+  const day = d.getDate();
+  const mon = d.toLocaleDateString('es-ES', { month: 'short' });
+  const time = formatHour12h(d.getHours(), d.getMinutes());
+  return `${w.charAt(0).toUpperCase() + w.slice(1)} ${day} ${mon} · ${time}`;
+}
+
+export const GroupsView: React.FC<GroupsViewProps> = ({
+  tournament,
+  teams,
+  matches,
+  courts,
+  onRefresh,
+}) => {
+  const [activeTab, setActiveTab] = useState<'teams' | 'matches'>('teams');
+  const [selectedGroupFilter, setSelectedGroupFilter] = useState<string>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'finished'>('all');
   const [busyTeamId, setBusyTeamId] = useState<string | null>(null);
   const [sorting, setSorting] = useState(false);
 
@@ -20,6 +55,9 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ tournament, teams, onRef
     const letters = 'ABCDEFGHIJKLMNOP';
     return Array.from({ length: numGroups }, (_, i) => `Grupo ${letters[i]}`);
   }, [numGroups]);
+
+  const teamsMap = useMemo(() => new Map(teams.map((t) => [t.id, t])), [teams]);
+  const courtsMap = useMemo(() => new Map(courts.map((c) => [c.id, c])), [courts]);
 
   const unassignedTeams = useMemo(
     () => teams.filter((t) => !t.group_name || !groupNames.includes(t.group_name)),
@@ -36,6 +74,35 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ tournament, teams, onRef
     }
     return map;
   }, [teams, groupNames]);
+
+  const matchesByGroup = useMemo(() => {
+    const map = new Map<string, Match[]>();
+    for (const g of groupNames) map.set(g, []);
+    for (const m of matches) {
+      if (m.stage !== 'group') continue;
+      const gKey =
+        m.group_name ||
+        (m.home_team_id ? teamsMap.get(m.home_team_id)?.group_name : null) ||
+        null;
+      if (gKey && map.has(gKey)) {
+        map.get(gKey)!.push(m);
+      }
+    }
+    for (const [, list] of map) {
+      list.sort((a, b) => {
+        // Finished first or chronological
+        const tA = a.scheduled_at || '9999';
+        const tB = b.scheduled_at || '9999';
+        return tA.localeCompare(tB);
+      });
+    }
+    return map;
+  }, [matches, groupNames, teamsMap]);
+
+  const totalGroupMatches = useMemo(
+    () => Array.from(matchesByGroup.values()).reduce((sum, list) => sum + list.length, 0),
+    [matchesByGroup]
+  );
 
   const handleAssignTeam = async (teamId: string, groupName: string | null) => {
     setBusyTeamId(teamId);
@@ -74,6 +141,8 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ tournament, teams, onRef
 
   const renderGroupCard = (gName: string) => {
     const gTeams = teamsByGroup.get(gName) || [];
+    const gMatches = matchesByGroup.get(gName) || [];
+    const gFinished = gMatches.filter((m) => m.status === 'finished').length;
     const totalSlots = Math.max(maxPerGroup, gTeams.length);
     const slots = Array.from({ length: totalSlots }, (_, idx) => gTeams[idx] || null);
 
@@ -103,7 +172,7 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ tournament, teams, onRef
         </div>
 
         {/* Numbered Rows */}
-        <div className="flex-1 flex flex-col pb-3">
+        <div className="flex-1 flex flex-col pb-2">
           {slots.map((team, idx) => {
             const isEven = idx % 2 === 0;
             return (
@@ -164,16 +233,46 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ tournament, teams, onRef
                       color: '#ffffff',
                     }}
                   >
-                    {team ? (team.short_name || team.name.slice(0, 3).toUpperCase()) : '?'}
+                    {team ? team.short_name || team.name.slice(0, 3).toUpperCase() : '?'}
                   </div>
                 </div>
               </div>
             );
           })}
         </div>
+
+        {/* Footer button to inspect this group's matches */}
+        {gMatches.length > 0 && (
+          <button
+            type="button"
+            onClick={() => {
+              setSelectedGroupFilter(gName);
+              setActiveTab('matches');
+            }}
+            className="mx-3 mb-3 py-1.5 px-3 rounded-xl text-[11px] font-bold flex items-center justify-between transition-colors cursor-pointer"
+            style={{
+              backgroundColor: 'rgba(255, 255, 255, 0.12)',
+              color: '#f5f3ff',
+            }}
+          >
+            <span className="inline-flex items-center gap-1.5">
+              <Swords className="w-3.5 h-3.5 text-amber-300" />
+              Ver enfrentamientos
+            </span>
+            <span className="tabular-nums opacity-85">
+              {gFinished}/{gMatches.length} jugados
+            </span>
+          </button>
+        )}
       </div>
     );
   };
+
+  const visibleMatchGroups = useMemo(() => {
+    return groupNames.filter(
+      (g) => selectedGroupFilter === 'all' || selectedGroupFilter === g
+    );
+  }, [groupNames, selectedGroupFilter]);
 
   const firstGroup = groupNames[0];
   const secondGroup = groupNames[1];
@@ -184,31 +283,65 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ tournament, teams, onRef
       {/* Header Controls */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
-          <h2 className="text-3xl font-display tracking-wider text-white">Asignación de Grupos</h2>
+          <h2 className="text-3xl font-display tracking-wider text-white">
+            Grupos y Enfrentamientos
+          </h2>
           <p className="text-sm text-slate-400">
             {numGroups} grupos · hasta {maxPerGroup} equipos por grupo · clasifican los{' '}
             {tournament.qualifiers_per_group || 2} primeros de cada grupo a eliminación directa.
           </p>
         </div>
+
         <div className="flex flex-wrap items-center gap-2.5">
-          {teams.some((t) => t.group_name) && (
+          {/* Sub-tabs: Equipos vs Enfrentamientos */}
+          <div className="inline-flex rounded-xl bg-slate-900 border border-slate-800 p-1">
+            <button
+              type="button"
+              onClick={() => setActiveTab('teams')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                activeTab === 'teams'
+                  ? 'bg-emerald-600 text-white'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              <Users className="w-3.5 h-3.5" />
+              Equipos por Grupo
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedGroupFilter('all');
+                setActiveTab('matches');
+              }}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                activeTab === 'matches'
+                  ? 'bg-emerald-600 text-white'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              <Swords className="w-3.5 h-3.5" />
+              Enfrentamientos ({totalGroupMatches})
+            </button>
+          </div>
+
+          {activeTab === 'teams' && teams.some((t) => t.group_name) && (
             <button
               onClick={handleClearAll}
               disabled={sorting}
-              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 text-sm font-medium cursor-pointer"
+              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 text-xs sm:text-sm font-medium cursor-pointer"
             >
               <RotateCcw className="w-4 h-4" />
-              Limpiar grupos
+              Limpiar
             </button>
           )}
-          {teams.length >= 2 && (
+          {activeTab === 'teams' && teams.length >= 2 && (
             <button
               onClick={handleAutoSort}
               disabled={sorting}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-sm font-medium cursor-pointer"
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs sm:text-sm font-medium cursor-pointer"
             >
               <Shuffle className="w-4 h-4" />
-              {sorting ? 'Sorteando...' : 'Sortear automáticamente'}
+              {sorting ? 'Sorteando...' : 'Sortear'}
             </button>
           )}
         </div>
@@ -219,17 +352,250 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ tournament, teams, onRef
           <Users className="w-8 h-8 text-slate-600 mx-auto" />
           <p className="text-slate-300 font-medium">Aún no hay equipos inscritos.</p>
           <p className="text-sm text-slate-500">
-            Ve primero a la pestaña <strong>Equipos</strong> para crear los equipos del torneo y luego vuelve aquí para asignarlos a sus grupos.
+            Ve primero a la pestaña <strong>Equipos</strong> para crear los equipos del torneo y
+            luego vuelve aquí para asignarlos a sus grupos.
           </p>
         </div>
+      ) : activeTab === 'matches' ? (
+        /* ==================== ENFRENTAMIENTOS POR GRUPO ==================== */
+        <div className="space-y-4">
+          {/* Group & Status Filter Bar */}
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+              <button
+                type="button"
+                onClick={() => setSelectedGroupFilter('all')}
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap cursor-pointer ${
+                  selectedGroupFilter === 'all'
+                    ? 'bg-emerald-600 text-white'
+                    : 'bg-slate-950 text-slate-300 border border-slate-800 hover:bg-slate-800'
+                }`}
+              >
+                Todos los grupos
+              </button>
+              {groupNames.map((gName) => (
+                <button
+                  key={gName}
+                  type="button"
+                  onClick={() => setSelectedGroupFilter(gName)}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap cursor-pointer ${
+                    selectedGroupFilter === gName
+                      ? 'bg-emerald-600 text-white'
+                      : 'bg-slate-950 text-slate-300 border border-slate-800 hover:bg-slate-800'
+                  }`}
+                >
+                  {gName}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              {(
+                [
+                  ['all', 'Todos'],
+                  ['pending', 'Pendientes'],
+                  ['finished', 'Jugados'],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setStatusFilter(key)}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-semibold cursor-pointer ${
+                    statusFilter === key
+                      ? 'bg-sky-600 text-white'
+                      : 'text-slate-400 hover:text-white hover:bg-slate-800'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Group Match Cards Grid */}
+          <div
+            className={`grid grid-cols-1 gap-5 ${
+              visibleMatchGroups.length >= 2 ? 'lg:grid-cols-2' : 'max-w-3xl'
+            }`}
+          >
+            {visibleMatchGroups.map((gName) => {
+              const gTeams = teamsByGroup.get(gName) || [];
+              const allGroupMatches = matchesByGroup.get(gName) || [];
+              const finishedCount = allGroupMatches.filter((m) => m.status === 'finished').length;
+              const filtered = allGroupMatches.filter((m) => {
+                if (statusFilter === 'finished') return m.status === 'finished';
+                if (statusFilter === 'pending') return m.status !== 'finished';
+                return true;
+              });
+
+              return (
+                <div
+                  key={gName}
+                  className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden flex flex-col"
+                >
+                  {/* Group Card Header */}
+                  <div className="bg-emerald-600 px-4 py-3 flex items-center justify-between gap-2 text-white">
+                    <div className="flex items-center gap-2">
+                      <Layers className="w-4 h-4 shrink-0" />
+                      <h3 className="font-display text-xl tracking-wider uppercase">{gName}</h3>
+                    </div>
+                    <span className="text-xs font-bold px-2.5 py-0.5 rounded-full bg-black/20 tabular-nums">
+                      {finishedCount} / {allGroupMatches.length} jugados
+                    </span>
+                  </div>
+
+                  {/* Team Legend Strip */}
+                  {gTeams.length > 0 && (
+                    <div className="px-4 py-2.5 bg-slate-950/60 border-b border-slate-800 flex flex-wrap gap-1.5">
+                      {gTeams.map((t, i) => (
+                        <span
+                          key={t.id}
+                          className="inline-flex items-center gap-1.5 text-[11px] font-semibold px-2 py-0.5 rounded-lg bg-slate-900 border border-slate-800 text-slate-200"
+                        >
+                          <span className="text-emerald-400 font-bold">{i + 1}.</span>
+                          <span
+                            className="w-2 h-2 rounded-full shrink-0"
+                            style={{ backgroundColor: t.color }}
+                          />
+                          <span className="truncate max-w-[130px]">{t.name}</span>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Match List */}
+                  <div className="p-3.5 space-y-2 flex-1">
+                    {filtered.length === 0 ? (
+                      <div className="text-center py-6 text-xs text-slate-400">
+                        {allGroupMatches.length === 0
+                          ? 'Aún no hay partidos generados para este grupo.'
+                          : 'No hay partidos con este filtro.'}
+                      </div>
+                    ) : (
+                      filtered.map((m) => {
+                        const home = m.home_team_id ? teamsMap.get(m.home_team_id) : null;
+                        const away = m.away_team_id ? teamsMap.get(m.away_team_id) : null;
+                        const court = m.court_id ? courtsMap.get(m.court_id) : null;
+                        const isFinished = m.status === 'finished';
+                        const isLive = m.status === 'in_progress';
+                        const hs = m.home_score ?? 0;
+                        const as = m.away_score ?? 0;
+
+                        return (
+                          <div
+                            key={m.id}
+                            className={`rounded-xl border px-3 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${
+                              isFinished
+                                ? 'bg-slate-950/70 border-emerald-500/25'
+                                : isLive
+                                  ? 'bg-slate-950 border-amber-500/50'
+                                  : 'bg-slate-950/50 border-slate-800'
+                            }`}
+                          >
+                            {/* Status + Teams */}
+                            <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                              {isFinished ? (
+                                <CheckCircle2
+                                  className="w-4 h-4 text-emerald-400 shrink-0"
+                                  aria-label="Jugado"
+                                />
+                              ) : isLive ? (
+                                <span
+                                  className="w-2.5 h-2.5 rounded-full bg-amber-400 animate-pulse shrink-0"
+                                  aria-label="En juego"
+                                />
+                              ) : (
+                                <Clock
+                                  className="w-4 h-4 text-slate-500 shrink-0"
+                                  aria-label="Pendiente"
+                                />
+                              )}
+
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center flex-wrap gap-x-1.5 gap-y-0.5 text-xs sm:text-sm font-semibold">
+                                  <span
+                                    className="w-2 h-2 rounded-full shrink-0"
+                                    style={{ backgroundColor: home?.color || '#475569' }}
+                                  />
+                                  <span
+                                    className={`truncate ${
+                                      isFinished && hs > as
+                                        ? 'text-emerald-400 font-bold'
+                                        : 'text-slate-100'
+                                    }`}
+                                  >
+                                    {home?.name || 'Por definir'}
+                                  </span>
+                                  <span className="text-[10px] font-bold text-slate-500">VS</span>
+                                  <span
+                                    className="w-2 h-2 rounded-full shrink-0"
+                                    style={{ backgroundColor: away?.color || '#475569' }}
+                                  />
+                                  <span
+                                    className={`truncate ${
+                                      isFinished && as > hs
+                                        ? 'text-emerald-400 font-bold'
+                                        : 'text-slate-100'
+                                    }`}
+                                  >
+                                    {away?.name || 'Por definir'}
+                                  </span>
+                                </div>
+
+                                <div className="flex flex-wrap items-center gap-2 mt-0.5 text-[11px] text-slate-400">
+                                  <span className="inline-flex items-center gap-1 tabular-nums">
+                                    <CalendarDays className="w-3 h-3 text-slate-500" />
+                                    {formatShortDayTime(m.scheduled_at)}
+                                  </span>
+                                  {court && (
+                                    <span className="inline-flex items-center gap-1">
+                                      <MapPin className="w-3 h-3 text-slate-500" />
+                                      {court.name}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+
+                            {/* Score or Pending Pill */}
+                            <div className="flex items-center justify-end shrink-0">
+                              {isFinished || isLive ? (
+                                <span
+                                  className={`px-2.5 py-1 rounded-lg font-mono text-xs font-extrabold tabular-nums ${
+                                    isFinished
+                                      ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
+                                      : 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                                  }`}
+                                >
+                                  {hs} - {as}
+                                </span>
+                              ) : (
+                                <span className="px-2 py-0.5 rounded-lg bg-slate-800 text-slate-300 text-[11px] font-semibold">
+                                  Pendiente
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
       ) : (
+        /* ==================== EQUIPOS POR GRUPO (POSTER) ==================== */
         <>
           {/* Unassigned Teams Pool */}
           {unassignedTeams.length > 0 && (
             <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-3">
               <h3 className="text-sm font-semibold uppercase tracking-wider text-amber-400 flex items-center gap-2">
                 <Layers className="w-4 h-4" />
-                Equipos sin grupo asignado ({unassignedTeams.length}) — haz clic en la letra del grupo
+                Equipos sin grupo asignado ({unassignedTeams.length}) — haz clic en la letra del
+                grupo
               </h3>
               <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
                 {unassignedTeams.map((team) => (
