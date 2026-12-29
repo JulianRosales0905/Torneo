@@ -121,12 +121,13 @@ html[data-theme="light"] .bg-slate-900\/80 {
   box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05);
 }
 
-html[data-theme="light"] .bg-slate-950\/60,
-html[data-theme="light"] .bg-slate-950\/70 {
+html[data-theme="light"] [class*="bg-slate-950/"],
+html[data-theme="light"] [class*="bg-slate-900/"] {
   background-color: #f8fafc !important;
 }
 
 html[data-theme="light"] .bg-slate-800,
+html[data-theme="light"] [class*="bg-slate-800/"],
 html[data-theme="light"] .bg-slate-700\/60 {
   background-color: #e2e8f0 !important;
 }
@@ -155,7 +156,7 @@ html[data-theme="light"] .hover\:border-slate-700:hover {
   border-color: #94a3b8 !important;
 }
 
-html[data-theme="light"] .divide-slate-800\/70 > :not(:last-child) {
+html[data-theme="light"] [class*="divide-slate-800"] > :not(:last-child) {
   border-color: #e2e8f0 !important;
 }
 
